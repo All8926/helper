@@ -33,6 +33,8 @@ def parse_character_card(raw, filename=""):
     return {
         "name": _card_name(body.get("name") or payload.get("name")),
         "prompt": prompt,
+        "system_prompt": _clip(body.get("system_prompt"), MAX_PROMPT),
+        "post_history": _clip(body.get("post_history_instructions"), MAX_PROMPT),
         "greeting": _greeting(body.get("first_mes")),
         "world_book": _world_book(entries),
         "voice": "",
@@ -157,13 +159,16 @@ def _append(parts, title, text, limit):
 
 
 def _prompt(body):
+    """人设正文只收描述、性格、场景和示例。
+
+    system_prompt 另存，放在人设前面。post_history_instructions 只保存，不随每轮发送。
+    """
     parts = []
-    for title, key in (("身份", "description"), ("性格", "personality"), ("场景", "scenario")):
-        text = _clip(body.get(key), MAX_PROMPT)
-        if text:
-            _append(parts, title, text, MAX_PROMPT)
-    for title, key in (("扮演", "system_prompt"), ("说话", "post_history_instructions"), ("对话示例", "mes_example")):
-        _append(parts, title, _clip(body.get(key), MAX_PROMPT), MAX_PROMPT)
+    description = _clip(body.get("description"), MAX_PROMPT)
+    if description:
+        parts.append(description)
+    for title, key in (("性格", "personality"), ("场景", "scenario"), ("对话示例", "mes_example")):
+        _append(parts, f"【{title}】", _clip(body.get(key), MAX_PROMPT), MAX_PROMPT)
     return "\n\n".join(parts)[:MAX_PROMPT]
 
 

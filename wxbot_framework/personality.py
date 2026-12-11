@@ -4,6 +4,7 @@ import inspect
 from types import MappingProxyType
 
 from .members import SnapshotExpired
+from .room_behavior import fill_card_names
 
 
 @dataclass(frozen=True)
@@ -26,8 +27,8 @@ def compose_character(name, prompt):
     return body
 
 
-def system_with_personality(system, state, prompts=None, *, plain=False):
-    """有人格时，人在前，全局提示词决定这次接谁、查不查、写多长。"""
+def system_with_personality(system, state, prompts=None, *, plain=False, card_system=""):
+    """有人格时，角色卡系统提示在最前，人设在后，全局提示词决定这次接谁、查不查、写多长。"""
     raw = system.strip() if isinstance(system, str) else ""
     marker = "【参考背景"
     if marker in raw:
@@ -38,7 +39,7 @@ def system_with_personality(system, state, prompts=None, *, plain=False):
     tool_rule = (
         "你在微信里直接回话：assistant 消息是你之前亲口说过的原话，user 消息是群友或对方的发言。"
         "你只输出这次要发出去的回复正文，不加自己的名字前缀、不替别人发言、也不原样复读对方的话。"
-        "想带表情时把 emoji 直接写进这句话。不要用文字描写自己发了什么表情，也不要写括号里的动作。\n"
+        "想带表情时把 emoji 直接写进这句话。不要用文字描写自己发了什么表情。\n"
         "能看见的图片已经附在对应用户消息里。回复只讲画面里的内容，不要提文件路径，也不要说明这是一条图片消息。"
         "写成「[图片]」或「[图片：原图不在本机]」的，是你没看见的图，不要装看见。"
         "一旦不调工具直接输出文字，本轮就会立刻发出并结束，所以不要用文字说“等我查一下”。"
@@ -51,15 +52,21 @@ def system_with_personality(system, state, prompts=None, *, plain=False):
         parts.append(tool_rule)
         return "\n\n".join(parts)
     prompt = None if prompts is None else prompts.get(state.name)
+    if isinstance(prompt, str):
+        prompt = fill_card_names(prompt, state.name)
     if not isinstance(prompt, str):
         parts = [task or "直接回应最后一条用户发言。"]
         if note:
             parts.append(note)
         parts.append(tool_rule)
         return "\n\n".join(parts)
-    parts = [compose_character(state.name, prompt),
-             f"你是{state.name}。上面是你这个人，不是一段要照抄的旁白或剧本。",
-             task or "直接回应最后一条用户发言。"]
+    parts = []
+    card = card_system.strip() if isinstance(card_system, str) else ""
+    if card:
+        parts.append(card)
+    parts.extend((compose_character(state.name, prompt),
+                  f"你是{state.name}。人设是你这个人，不是一段要照抄的旁白或剧本。",
+                  task or "直接回应最后一条用户发言。"))
     if note:
         parts.append(note)
     parts.append(tool_rule)
@@ -94,11 +101,14 @@ def _complete(client, system, user, *, image=None, thinking=True):
 
 
 class PersonalityLLM:
-    def __init__(self, client, state, *, current, prompts=None, guard=None, thinking=True):
+    def __init__(self, client, state, *, current, prompts=None, guard=None, thinking=True,
+                 card_systems=None):
         self.client, self.state, self.current = client, state, current
-        # 请求开始时记下人设，避免保存新文案时改写已经发出的请求。
+        # 请求开始时记下人设和角色卡系统提示，避免保存新文案时改写已经发出的请求。
         self.prompts = None if prompts is None else {key: value for key, value in prompts.items()
                                                      if isinstance(value, str)}
+        self.card_systems = None if card_systems is None else {
+            key: value for key, value in card_systems.items() if isinstance(value, str)}
         self.guard = guard
         self.thinking = thinking is not False
 
@@ -114,7 +124,11 @@ class PersonalityLLM:
         """纯文本回复。选中人格时不再叠全局提示词。"""
         if not self.current():
             raise PersonalityExpired("人格已切换")
-        prepared = system_with_personality(system, self.state, self.prompts, plain=True)
+        if isinstance(system, str) and system:
+            system = fill_card_names(system, self.state.name)
+        card = "" if self.card_systems is None else self.card_systems.get(self.state.name, "")
+        card = fill_card_names(card, self.state.name)
+        prepared = system_with_personality(system, self.state, self.prompts, plain=True, card_system=card)
         result = self.client.chat(prepared, user, tools, thinking=self.thinking)
         if not self.current():
             raise PersonalityExpired("人格已切换")

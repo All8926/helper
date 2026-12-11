@@ -21,6 +21,7 @@ MAX_WORLD_KEYS = 8
 MAX_WORLD_KEY = 32
 MAX_WORLD_CONTENT = 4000
 WORLD_NOTE_LIMIT = 1500
+CONSTANT_LORE_LIMIT = 8000
 MAX_VOICE_LIBRARY = 24
 DEFAULT_CONTEXT_HOURS = 6
 DEFAULT_CONTEXT_LIMIT = 300
@@ -98,23 +99,48 @@ def normalize_world_book(raw, name):
     return result
 
 
+def fill_card_names(text, char, user="对方"):
+    """酒馆 {{char}}、{{user}} 换成当前人格和对方。"""
+    if not isinstance(text, str) or not text:
+        return ""
+    return text.replace("{{char}}", char or "角色").replace("{{user}}", user or "对方")
+
+
+def persona_item(personalities, name):
+    """按名称取一份启用中的人格。没有就返回空。"""
+    return next((row for row in personalities or () if row.get("name") == name and row.get("enabled", True)), None) or {}
+
+
 def persona_world(personalities, name, texts):
-    """当前人格启用时，按这几句文本选出要注入的世界书。"""
-    item = next((row for row in personalities or () if row.get("name") == name and row.get("enabled", True)), None)
-    return world_note((item or {}).get("world_book") or [], texts)
+    """当前人格启用时，按这几句文本选出关键词世界书。常驻条目不在这里。"""
+    return world_note(persona_item(personalities, name).get("world_book") or [], texts)
+
+
+def constant_lore(entries, limit=CONSTANT_LORE_LIMIT):
+    """常驻条目按原顺序接在人设后面。关键词条目不进这里。"""
+    chosen, used = [], 0
+    for item in entries or ():
+        if not item.get("enabled", True) or not item.get("constant"):
+            continue
+        content = item.get("content") or ""
+        if not content or used >= limit:
+            break
+        piece = content[:limit - used]
+        chosen.append(piece)
+        used += len(piece)
+    return "\n\n".join(chosen)
 
 
 def world_note(entries, texts, limit=WORLD_NOTE_LIMIT):
-    """常驻条目先放，其余按当前文本做不区分大小写的子串匹配。合计不超过上限。"""
+    """只收关键词条目，按当前文本做不区分大小写的子串匹配。合计不超过上限。"""
     blob = "\n".join(text for text in texts if isinstance(text, str)).casefold()
     chosen, used = [], 0
-    ranked = [item for item in entries if item.get("enabled", True) and item.get("constant")]
-    ranked += [item for item in entries if item.get("enabled", True) and not item.get("constant")]
-    for item in ranked:
-        if not item.get("constant"):
-            keys = [key.casefold() for key in item.get("keys") or [] if key]
-            if not any(key in blob for key in keys):
-                continue
+    for item in entries or ():
+        if not item.get("enabled", True) or item.get("constant"):
+            continue
+        keys = [key.casefold() for key in item.get("keys") or [] if key]
+        if not any(key in blob for key in keys):
+            continue
         content = item.get("content") or ""
         if not content or used >= limit:
             break
@@ -141,6 +167,8 @@ def normalize_personalities(raw):
         if name == RESERVED_PERSONALITY:
             raise BehaviorError("「默认」表示不使用人格，不能作为人格名称")
         prompt = _plain(item.get("prompt", ""), MAX_PROMPT, f"{name}的人设")
+        system_prompt = _plain(item.get("system_prompt", ""), MAX_PROMPT, f"{name}的系统提示")
+        post_history = _plain(item.get("post_history", ""), MAX_PROMPT, f"{name}的后置指令")
         greeting = _plain(item.get("greeting", ""), MAX_GREETING, f"{name}的开场白")
         voice = item.get("voice", "")
         if voice is None:
@@ -155,7 +183,8 @@ def normalize_personalities(raw):
         if not isinstance(previous, str) or len(previous) > 16:
             raise BehaviorError("原人格名称无效")
         seen.add(name)
-        result.append({"name": name, "prompt": prompt, "greeting": greeting,
+        result.append({"name": name, "prompt": prompt, "system_prompt": system_prompt,
+                       "post_history": post_history, "greeting": greeting,
                        "world_book": normalize_world_book(item.get("world_book"), name),
                        "voice": voice.strip(), "previous": previous.strip(),
                        "enabled": item_enabled(item, f"人格「{name}」")})
@@ -163,17 +192,20 @@ def normalize_personalities(raw):
 
 
 def public_personalities(items):
-    return [{"name": item["name"], "prompt": item.get("prompt", ""), "greeting": item.get("greeting", ""),
+    return [{"name": item["name"], "prompt": item.get("prompt", ""),
+             "system_prompt": item.get("system_prompt", ""), "post_history": item.get("post_history", ""),
+             "greeting": item.get("greeting", ""),
              "world_book": [dict(entry) for entry in item.get("world_book") or []],
              "voice": item.get("voice", ""), "enabled": item.get("enabled", True)} for item in items]
 
 
 def persona_signature(item):
-    """人设、开场白和世界书变了，正在发出的旧回复就要作废。"""
+    """人设、系统提示、后置指令、开场白和世界书变了，正在发出的旧回复就要作废。"""
     books = tuple((tuple(entry.get("keys") or ()), entry.get("content", ""),
                    bool(entry.get("constant")), bool(entry.get("enabled", True)))
                   for entry in item.get("world_book") or [])
-    return (item.get("prompt", ""), item.get("greeting", ""), books)
+    return (item.get("prompt", ""), item.get("system_prompt", ""), item.get("post_history", ""),
+            item.get("greeting", ""), books)
 
 
 def normalize_voice_library(raw):

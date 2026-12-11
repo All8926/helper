@@ -484,6 +484,8 @@ function syncRoomBehavior() {
     personalityItems = (config?.personalities || []).map(item => ({
       name: item.name,
       prompt: item.prompt || '',
+      system_prompt: item.system_prompt || '',
+      post_history: item.post_history || '',
       greeting: item.greeting || '',
       world_book: (item.world_book || []).map(entry => ({
         keys: Array.isArray(entry.keys) ? entry.keys.join('，') : (entry.keys || ''),
@@ -679,7 +681,7 @@ function paintPersonalities() {
     }));
     if (voice && !voiceNames.includes(voice)) voiceOptions.push(`<option value="${escape(voice)}" selected>${escape(voice)}</option>`);
     const enabled = item.enabled !== false;
-    return `<div class="personality-card${open ? ' is-open' : ''}" data-index="${index}"><div class="personality-card-head"><label>名称<input data-personality-name value="${escape(item.name)}" maxlength="16" autocomplete="off" spellcheck="false" placeholder="未命名"></label><label class="inline library-switch"><input type="checkbox" data-personality-enabled ${enabled ? 'checked' : ''}>启用</label><button type="button" class="text-button" data-personality-toggle aria-expanded="${open}">${open ? '收起' : '展开'}</button><button type="button" class="text-button" data-personality-remove>删除</button></div><div class="personality-body${open ? '' : ' hidden'}"><label class="personality-voice">音色<select data-personality-voice>${voiceOptions.join('')}</select></label><label>人设正文<textarea data-personality-prompt rows="10" spellcheck="false" placeholder="这个人是谁、怎么说话、不做什么">${escape(item.prompt || '')}</textarea></label><label>开场白<textarea data-personality-greeting rows="3" spellcheck="false" placeholder="只在私聊第一次切换到这份人格、且还没有机器人消息时发送">${escape(item.greeting || '')}</textarea></label><div class="section-heading"><h3>世界书</h3><button type="button" class="secondary small" data-book-add>添加条目</button></div>${bookRows(item) || '<p class="section-description">没有条目。常驻条目每次都带上，其余条目在当前这句话或最近两轮里出现关键词时带上。</p>'}</div></div>`;
+    return `<div class="personality-card${open ? ' is-open' : ''}" data-index="${index}"><div class="personality-card-head"><label>名称<input data-personality-name value="${escape(item.name)}" maxlength="16" autocomplete="off" spellcheck="false" placeholder="未命名"></label><label class="inline library-switch"><input type="checkbox" data-personality-enabled ${enabled ? 'checked' : ''}>启用</label><button type="button" class="text-button" data-personality-toggle aria-expanded="${open}">${open ? '收起' : '展开'}</button><button type="button" class="text-button" data-personality-remove>删除</button></div><div class="personality-body${open ? '' : ' hidden'}"><label class="personality-voice">音色<select data-personality-voice>${voiceOptions.join('')}</select></label><label>人设正文<textarea data-personality-prompt rows="10" spellcheck="false" placeholder="这个人是谁、怎么说话、不做什么">${escape(item.prompt || '')}</textarea></label><label>开场白<textarea data-personality-greeting rows="3" spellcheck="false" placeholder="只在私聊第一次切换到这份人格、且还没有机器人消息时发送">${escape(item.greeting || '')}</textarea></label><label>系统提示<textarea data-personality-system rows="4" spellcheck="false" placeholder="角色卡的 system_prompt，放在人设前面">${escape(item.system_prompt || '')}</textarea></label><label>后置指令<textarea data-personality-post rows="4" spellcheck="false" placeholder="角色卡的 post_history_instructions，只保存，不随每轮发送">${escape(item.post_history || '')}</textarea></label><div class="section-heading"><h3>世界书</h3><button type="button" class="secondary small" data-book-add>添加条目</button></div>${bookRows(item) || '<p class="section-description">没有条目。常驻条目跟在人设后面。其余条目在当前这句话或最近两轮里出现关键词时放进参考背景。</p>'}</div></div>`;
   }).join('') : '<p class="section-description">还没有人格。可以手写一段人设，或从酒馆角色卡导入。</p>';
 }
 function syncMemberToggle() {
@@ -821,7 +823,7 @@ $('#behavior-form').onsubmit = event => {
 $('#global-prompt').oninput = () => { personalityDirty = true; };
 $('#reply-limit').oninput = () => { personalityDirty = true; };
 $('#personality-add').onclick = () => {
-  personalityItems.push({name: '', prompt: '', greeting: '', world_book: [], voice: '', enabled: true, previous: '', open: true});
+  personalityItems.push({name: '', prompt: '', system_prompt: '', post_history: '', greeting: '', world_book: [], voice: '', enabled: true, previous: '', open: true});
   personalityDirty = true;
   paintPersonalities();
 };
@@ -845,6 +847,8 @@ $('#personality-file').onchange = () => {
     personalityItems.push({
       name: card.name || '',
       prompt: card.prompt || '',
+      system_prompt: card.system_prompt || '',
+      post_history: card.post_history || '',
       greeting: card.greeting || '',
       world_book: (card.world_book || []).map(entry => ({
         keys: Array.isArray(entry.keys) ? entry.keys.join('，') : '',
@@ -873,6 +877,8 @@ $('#personality-list').oninput = event => {
   if (event.target.matches('[data-personality-enabled]')) item.enabled = event.target.checked;
   if (event.target.matches('[data-personality-voice]')) item.voice = event.target.value;
   if (event.target.matches('[data-personality-prompt]')) item.prompt = event.target.value;
+  if (event.target.matches('[data-personality-system]')) item.system_prompt = event.target.value;
+  if (event.target.matches('[data-personality-post]')) item.post_history = event.target.value;
   if (event.target.matches('[data-personality-greeting]')) item.greeting = event.target.value;
   const row = event.target.closest('[data-book]');
   if (row) {
@@ -930,6 +936,8 @@ $('#personality-form').onsubmit = event => {
     config = await api('room-behavior', {global_prompt: $('#global-prompt').value, reply_limit: replyLimit, personalities: personalityItems.map(item => ({
       name: item.name.trim(),
       prompt: item.prompt || '',
+      system_prompt: item.system_prompt || '',
+      post_history: item.post_history || '',
       greeting: item.greeting || '',
       world_book: (item.world_book || []).map(entry => ({
         keys: bookKeys(entry.keys),
