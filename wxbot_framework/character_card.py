@@ -93,17 +93,59 @@ def _card_name(value):
     return "导入角色"
 
 
-def _clip(value, limit):
-    if not isinstance(value, str):
-        return ""
-    text = value.replace("\0", "").strip()
-    return text[:limit]
+_WRAP = re.compile(r"<([^\s<>]+_id\d+)>\s*(.*?)\s*</\1>", re.S)
+_EJS = re.compile(r"<%[\s\S]*?%>")
+_CODE_MACRO = re.compile(r"\{\{(?!user\}|char\}).*?\}\}")
+_PLACEHOLDER = re.compile(r"<StatusPlaceHolderImpl\s*/>")
+
+
+def _clean(value):
+    """去掉世界书包装标签和脚本，留下能直接当人设读的正文。"""
+    text = value.replace("\0", "") if isinstance(value, str) else ""
+    text = _EJS.sub("", text)
+    text = _CODE_MACRO.sub("", text)
+    text = _PLACEHOLDER.sub("", text)
+    previous = None
+    while previous != text:
+        previous = text
+        text = _WRAP.sub(r"\2", text)
+    lines = []
+    for line in text.splitlines():
+        if line.strip() in ("", "---"):
+            if lines and lines[-1] != "":
+                lines.append("")
+            continue
+        lines.append(line.rstrip())
+    return "\n".join(lines).strip()
+
+
+def _useful(text):
+    return sum(1 for char in text if "\u4e00" <= char <= "\u9fff") >= 8
+
+
+def _heading(item, name):
+    raw = (item.get("comment") or item.get("name") or "人设").strip()
+    raw = re.sub(r"_id\d+", "", raw)
+    if name and raw.startswith(name + "_"):
+        raw = raw[len(name) + 1:]
+    raw = raw.replace("EJS", "").replace("_", "").strip()
+    return raw or "人设"
+
+
+def _rank(heading):
+    order = ("速览", "总览", "基础", "档案", "性格", "调色盘", "二次解释", "世界观", "阶段")
+    for index, key in enumerate(order):
+        if key in heading:
+            return index
+    return len(order)
 
 
 def _greeting(value):
-    text = _clip(value, MAX_GREETING + 80)
-    text = text.replace("<StatusPlaceHolderImpl/>", "").strip()
-    return text[:MAX_GREETING]
+    return _clean(value)[:MAX_GREETING]
+
+
+def _clip(value, limit):
+    return _clean(value)[:limit]
 
 
 def _entries(raw):
@@ -120,13 +162,11 @@ def _order(item):
     return value if type(value) is int else 100
 
 
-def _machinery(item, content):
-    """变量脚本和模板不是人设，不放进提示词。"""
+def _script(item, content):
+    """变量脚本不是人设。"""
     title = f"{item.get('comment') or ''} {item.get('name') or ''}"
-    blob = (title + "\n" + content[:500]).casefold()
-    if "<%" in content or "<updatevariable>" in blob:
-        return True
-    marks = ("mvu", "initvar", "变量更新", "变量输出", "变量初始化", "变量列表", "jsonpatch")
+    blob = (title + "\n" + content[:300]).casefold()
+    marks = ("mvu", "initvar", "变量更新", "变量输出", "变量初始化", "变量列表", "jsonpatch", "updatevariable")
     return any(mark in blob for mark in marks)
 
 
@@ -153,14 +193,15 @@ def _prompt(body, entries):
     for title, key in (("扮演", "system_prompt"), ("说话", "post_history_instructions"), ("对话示例", "mes_example")):
         _append(parts, title, _clip(body.get(key), MAX_PROMPT), MAX_PROMPT)
     if not any(classic):
-        for item in sorted(entries, key=_order):
+        ranked = sorted(entries, key=lambda item: (_rank(_heading(item, _card_name(body.get("name")))), _order(item)))
+        for item in ranked:
             content = _clip(item.get("content"), MAX_PROMPT)
             if not content or item.get("enabled", True) is False or item.get("constant") is not True:
                 continue
-            if _machinery(item, content):
+            if _script(item, content) or not _useful(content):
                 continue
             before = len(parts)
-            _append(parts, item.get("comment") or item.get("name") or "人设", content, MAX_PROMPT)
+            _append(parts, _heading(item, _card_name(body.get("name"))), content, MAX_PROMPT)
             if len(parts) > before:
                 item["_folded"] = True
     return "\n\n".join(parts)[:MAX_PROMPT]
@@ -179,7 +220,7 @@ def _world_book(entries):
         if len(result) >= MAX_WORLD_ENTRIES or item.get("_folded"):
             continue
         content = _clip(item.get("content"), MAX_WORLD_CONTENT)
-        if not content or _machinery(item, content):
+        if not content or _script(item, content):
             continue
         result.append({
             "keys": _keys(item),
