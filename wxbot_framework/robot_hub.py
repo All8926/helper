@@ -76,7 +76,9 @@ class RobotWorker:
             # 不使用系统代理转发本机管理请求。
             # Loading one article includes a bounded client URL load and cache
             # polling. Catalog pages and other controls retain the short limit.
-            timeout = 45 if route.split('?', 1)[0] == 'article-read' else 20
+            route_name = route.split('?', 1)[0]
+            # 记忆测试会先后请求整理模型和向量模型，各最多 20 秒。
+            timeout = {'article-read': 45, 'model-test': 50}.get(route_name, 20)
             with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=timeout) as response:
                 raw = response.read(4 * 1024 * 1024 + 1)
                 if len(raw) > 4 * 1024 * 1024:
@@ -169,6 +171,7 @@ class RobotProxy:
     def restart(self): return self.request('restart', {})
     def bind_account(self, data): return self.request('account', data)
     def save_configuration(self, data): return self.request('config', data)
+    def test_model(self, data): return self.request('model-test', data)
     def save_room_behavior(self, data): return self.request('room-behavior', data)
     def save_private_chat(self, data): return self.request('private-chat', data)
     def import_character_card(self, data): return self.request('character-card', data)

@@ -307,10 +307,14 @@ class ArticleProxyTests(unittest.TestCase):
             self.assertEqual(opener.open.call_args.kwargs['timeout'], 45)
             worker.request('articles-read', {})
             self.assertEqual(opener.open.call_args.kwargs['timeout'], 20)
+            worker.request('model-test', {'kind': 'llm'})
+            self.assertEqual(opener.open.call_args.kwargs['timeout'], 50)
 
     def test_all_article_routes_keep_the_robot_and_explicit_account(self):
         hub = SimpleNamespace(request=Mock(return_value={}))
         proxy = RobotProxy(hub, 'robot-example')
+        proxy.test_model({'kind': 'llm'})
+        self.assertEqual(hub.request.call_args.args, ('robot-example', 'model-test', {'kind': 'llm'}))
         proxy.list_articles(ACCOUNT)
         self.assertEqual(hub.request.call_args.args, ('robot-example', 'articles?account=' + ACCOUNT, None))
         proxy.article_publishers(ACCOUNT)
