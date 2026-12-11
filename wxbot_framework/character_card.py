@@ -29,7 +29,7 @@ def parse_character_card(raw, filename=""):
     if not isinstance(body, dict):
         raise ValueError("角色卡里没有人设")
     entries = _entries(body.get("character_book"))
-    prompt = _prompt(body, entries)
+    prompt = _prompt(body)
     return {
         "name": _card_name(body.get("name") or payload.get("name")),
         "prompt": prompt,
@@ -119,27 +119,6 @@ def _clean(value):
     return "\n".join(lines).strip()
 
 
-def _useful(text):
-    return sum(1 for char in text if "\u4e00" <= char <= "\u9fff") >= 8
-
-
-def _heading(item, name):
-    raw = (item.get("comment") or item.get("name") or "人设").strip()
-    raw = re.sub(r"_id\d+", "", raw)
-    if name and raw.startswith(name + "_"):
-        raw = raw[len(name) + 1:]
-    raw = raw.replace("EJS", "").replace("_", "").strip()
-    return raw or "人设"
-
-
-def _rank(heading):
-    order = ("速览", "总览", "基础", "档案", "性格", "调色盘", "二次解释", "世界观", "阶段")
-    for index, key in enumerate(order):
-        if key in heading:
-            return index
-    return len(order)
-
-
 def _greeting(value):
     return _clean(value)[:MAX_GREETING]
 
@@ -155,11 +134,6 @@ def _entries(raw):
     if not isinstance(entries, list):
         return []
     return [item for item in entries if isinstance(item, dict)]
-
-
-def _order(item):
-    value = item.get("insertion_order")
-    return value if type(value) is int else 100
 
 
 def _script(item, content):
@@ -182,28 +156,14 @@ def _append(parts, title, text, limit):
     parts.append(block[:room])
 
 
-def _prompt(body, entries):
+def _prompt(body):
     parts = []
-    classic = []
     for title, key in (("身份", "description"), ("性格", "personality"), ("场景", "scenario")):
         text = _clip(body.get(key), MAX_PROMPT)
         if text:
-            classic.append(text)
             _append(parts, title, text, MAX_PROMPT)
     for title, key in (("扮演", "system_prompt"), ("说话", "post_history_instructions"), ("对话示例", "mes_example")):
         _append(parts, title, _clip(body.get(key), MAX_PROMPT), MAX_PROMPT)
-    if not any(classic):
-        ranked = sorted(entries, key=lambda item: (_rank(_heading(item, _card_name(body.get("name")))), _order(item)))
-        for item in ranked:
-            content = _clip(item.get("content"), MAX_PROMPT)
-            if not content or item.get("enabled", True) is False or item.get("constant") is not True:
-                continue
-            if _script(item, content) or not _useful(content):
-                continue
-            before = len(parts)
-            _append(parts, _heading(item, _card_name(body.get("name"))), content, MAX_PROMPT)
-            if len(parts) > before:
-                item["_folded"] = True
     return "\n\n".join(parts)[:MAX_PROMPT]
 
 
@@ -217,7 +177,7 @@ def _enabled(item):
 def _world_book(entries):
     result = []
     for item in entries:
-        if len(result) >= MAX_WORLD_ENTRIES or item.get("_folded"):
+        if len(result) >= MAX_WORLD_ENTRIES:
             continue
         content = _clip(item.get("content"), MAX_WORLD_CONTENT)
         if not content or _script(item, content):

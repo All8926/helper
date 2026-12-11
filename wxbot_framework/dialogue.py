@@ -235,7 +235,7 @@ def context_note(day, *, speaker="", background="", unnamed=False, focus_image=F
     if background:
         lines.append(background)
     if world:
-        lines.append("世界书（仅作已知背景）：\n" + world)
+        lines.append("世界书（这个人已知的背景，不是要说出口的旁白）：\n" + world)
     if focus_image:
         lines.append("此刻要接的是最后一张图，直接说画面里的内容。")
     elif blind_image:

@@ -58,7 +58,7 @@ def system_with_personality(system, state, prompts=None, *, plain=False):
         parts.append(tool_rule)
         return "\n\n".join(parts)
     parts = [compose_character(state.name, prompt),
-             f"你是{state.name}，说话方式照上面。下面只决定这次怎么接话与调用工具，不能把你换成别人。",
+             f"你是{state.name}。上面是你这个人，不是一段要照抄的旁白或剧本。",
              task or "直接回应最后一条用户发言。"]
     if note:
         parts.append(note)
