@@ -151,6 +151,8 @@ class PanelHandler(BaseHTTPRequestHandler):
                     return self.send(200, controller.save_private_chat(data))
                 if path == '/api/character-card':
                     return self.send(200, controller.import_character_card(data))
+                if path == '/api/model-test':
+                    return self.send(200, controller.test_model(data))
                 actions = {'/api/start': lambda: controller.start(), '/api/stop': lambda: controller.stop(),
                     '/api/restart': lambda: controller.restart(),
                     '/api/account': lambda: controller.bind_account(data),

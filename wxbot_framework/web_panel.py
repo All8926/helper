@@ -381,6 +381,19 @@ class PanelController:
                     path.write_bytes(originals[path])
             raise
 
+    def test_model(self, data):
+        """用当前表单试一次连通。不写配置，机器人运行时也可以测。"""
+        if not isinstance(data, dict):
+            raise PanelError('请求必须为 JSON 对象')
+        kind = data.get('kind')
+        if kind not in ('llm', 'tts', 'decision', 'memory'):
+            raise PanelError('不支持的模型配置')
+        paths = self._paths(self.store.load())
+        path = paths.get(kind)
+        stored = read_json(path) if path is not None and path.is_file() else {}
+        from .model_probe import probe
+        return probe(kind, data, stored)
+
     def save_configuration(self, data):
         with self.actions, self.lock, self._editing():
             config = self.store.load()

@@ -429,6 +429,10 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .check-row { display: flex; gap: var(--space-5); flex-wrap: wrap; }
 .check-row label { margin-top: var(--space-4); }
 .form-footer { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); margin-top: var(--space-6); padding-top: var(--space-5); border-top: 1px solid var(--rule); font-size: 12px; color: var(--muted); }
+.form-actions { display: flex; align-items: center; gap: var(--space-3); margin-left: auto; }
+.test-status { min-width: 0; overflow-wrap: anywhere; color: var(--accent); }
+.test-status:empty { display: none; }
+.test-status.is-error { color: var(--danger); }
 .model-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-6); align-items: start; }
 #decision-form, #memory-form { grid-column: 1 / -1; }
 .memory-split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-5); margin-top: var(--space-4); }
@@ -589,7 +593,7 @@ dialog .note { margin-top: var(--space-3); }
   .search { width: 100%; }
   .settings-section { padding: var(--space-5) var(--space-4); }
   .form-footer { align-items: flex-start; flex-direction: column; gap: var(--space-3); }
-  .form-footer .primary { align-self: flex-end; }
+  .form-footer .primary, .form-footer .form-actions { align-self: flex-end; }
   .field-pair.three { grid-template-columns: 1fr; gap: 0; }
   .voice-row { grid-template-columns: minmax(88px, 112px) minmax(0, 1fr) auto; gap: var(--space-2); }
   .log-toolbar { flex-wrap: wrap; gap: var(--space-2); padding: var(--space-3); }

@@ -1312,6 +1312,25 @@ function readModelForm(form, name) {
   }
   return values;
 }
+async function testModel(name) {
+  const form = $('#' + name + '-form');
+  const status = form.querySelector('[data-test-status]');
+  const button = form.querySelector('[data-model-test]');
+  let values;
+  try { values = readModelForm(form, name); }
+  catch (error) { status.textContent = error.message; status.classList.add('is-error'); return; }
+  button.disabled = true;
+  status.classList.remove('is-error');
+  status.textContent = '正在测试…';
+  try {
+    const result = await api('model-test', {kind: name, ...values});
+    status.textContent = result.message || (result.ok ? '已连通' : '连接失败');
+    status.classList.toggle('is-error', result.ok === false);
+  } catch (error) {
+    status.textContent = error.message;
+    status.classList.add('is-error');
+  } finally { button.disabled = false; }
+}
 function profileRequest(form, action) {
   return {action, id: form.querySelector('[data-profile-id]').value, name: form.querySelector('[data-profile-name]').value.trim()};
 }
@@ -1322,6 +1341,8 @@ for (const name of profileKinds) {
     action(() => save({[name]: readModelForm(form, name), [name + '_profile']: profileRequest(form, 'save')}));
   };
   form.querySelector('[data-profile-id]').onchange = () => showModelProfile(name);
+  const testButton = form.querySelector('[data-model-test]');
+  if (testButton) testButton.onclick = () => testModel(name);
   form.querySelector('[data-profile-add]').onclick = () => action(async () => {
     pendingProfile = {kind: name, action: 'add'};
     try { await save({[name]: readModelForm(form, name), [name + '_profile']: profileRequest(form, 'add')}); }
