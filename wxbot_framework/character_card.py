@@ -41,8 +41,12 @@ def parse_character_card(raw, filename=""):
 def _png_card(raw):
     try:
         with Image.open(BytesIO(raw)) as image:
-            info = image.info if isinstance(image.info, dict) else {}
-            text = info.get("chara") or ""
+            info = {}
+            if isinstance(getattr(image, "text", None), dict):
+                info.update(image.text)
+            if isinstance(image.info, dict):
+                info.update({key: value for key, value in image.info.items() if isinstance(value, str)})
+            text = info.get("chara") or info.get("ccv3") or ""
     except (UnidentifiedImageError, OSError, ValueError) as error:
         raise ValueError("这张图片里没有角色卡") from error
     if isinstance(text, bytes):
