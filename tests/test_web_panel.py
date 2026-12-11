@@ -654,7 +654,7 @@ class HTTPTests(PanelFixture):
         self.assertFalse(self.controller.configuration()['room_voices'][room]['enabled'])
         saved = self.controller.save_room_behavior({'voice_library': [
             {'name': '男生音', 'voice_id': 'zh_male_m191_uranus_bigtts'}]})
-        self.assertEqual(saved['voice_library'], [{'name': '男生音', 'voice_id': 'zh_male_m191_uranus_bigtts'}])
+        self.assertEqual(saved['voice_library'], [{'name': '男生音', 'voice_id': 'zh_male_m191_uranus_bigtts', 'enabled': True}])
         self.assertEqual(read_json(path)['voice_library'][0]['name'], '男生音')
         saved = self.controller.save_room_behavior({
             'room': room, 'setting': {'unnamed_reply': True}, 'voice_mode': 'always',

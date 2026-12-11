@@ -355,7 +355,7 @@ function fillPrivateEditor() {
   $('#private-title').textContent = person.name || privateSelected;
   $('#private-id').textContent = privateSelected;
   $('#private-name').value = person.name || '';
-  $('#private-personality').innerHTML = personalities.map(name => `<option value="${escape(name)}">${escape(name === '默认' ? '默认（不使用人格）' : name)}</option>`).join('');
+  $('#private-personality').innerHTML = personalities.map(name => `<option value="${escape(name)}">${escape(personalityOptionLabel(name))}</option>`).join('');
   $('#private-personality').value = selected;
   $('#private-thinking').checked = person.deep_thinking !== false;
   $('#private-voice').value = ['off', 'always', 'auto'].includes(person.voice_mode) ? person.voice_mode : 'off';
@@ -485,6 +485,7 @@ function syncRoomBehavior() {
       name: item.name,
       layers: emptyLayers(item.layers),
       voice: item.voice || '',
+      enabled: item.enabled !== false,
       previous: item.name
     }));
     $('#global-prompt').value = config?.global_prompt || '';
@@ -492,7 +493,7 @@ function syncRoomBehavior() {
     paintPersonalities();
   }
   if (!voiceLibraryDirty) {
-    voiceLibraryItems = (config?.voice_library || []).map(item => ({name: item.name, voice_id: item.voice_id}));
+    voiceLibraryItems = (config?.voice_library || []).map(item => ({name: item.name, voice_id: item.voice_id, enabled: item.enabled !== false}));
     paintVoiceLibrary();
   }
   paintVoiceLibraryChoices();
@@ -501,10 +502,15 @@ function syncRoomBehavior() {
     if (behaviorRoom) loadMemberPicks();
   }
 }
+function personalityOptionLabel(name) {
+  if (name === '默认') return '默认（不使用人格）';
+  const item = (config?.personalities || []).find(row => row.name === name);
+  return item && item.enabled === false ? `${name}（已关闭）` : name;
+}
 function fillPersonalityChoices() {
   const names = (config?.personalities || []).map(item => item.name);
   const current = $('#behavior-personality').value;
-  $('#behavior-personality').innerHTML = ['默认', ...names].map(name => `<option value="${escape(name)}">${escape(name === '默认' ? '默认（不使用人格）' : name)}</option>`).join('');
+  $('#behavior-personality').innerHTML = ['默认', ...names].map(name => `<option value="${escape(name)}">${escape(personalityOptionLabel(name))}</option>`).join('');
   if (['默认', ...names].includes(current)) $('#behavior-personality').value = current;
 }
 function showBehavior(room) {
@@ -607,7 +613,10 @@ function voiceLibraryEntries() {
   return Array.isArray(config?.voice_library) ? config.voice_library : [];
 }
 function paintVoiceLibraryChoices() {
-  const html = '<option value="">手动填写</option>' + voiceLibraryEntries().map(item => `<option value="${escape(item.name)}">${escape(item.name)}</option>`).join('');
+  const html = '<option value="">手动填写</option>' + voiceLibraryEntries().map(item => {
+    const label = item.enabled === false ? `${item.name}（已关闭）` : item.name;
+    return `<option value="${escape(item.name)}">${escape(label)}</option>`;
+  }).join('');
   for (const id of ['behavior-voice-library', 'private-voice-library']) {
     const select = document.getElementById(id);
     if (!select) continue;
@@ -625,7 +634,7 @@ function syncVoiceLibrarySelect(select, voiceId) {
 }
 function paintVoiceLibrary() {
   $('#voice-library-list').innerHTML = voiceLibraryItems.length ? voiceLibraryItems.map((item, index) =>
-    `<div class="voice-row" data-index="${index}"><label>名称<input data-voice-name value="${escape(item.name)}" maxlength="16" autocomplete="off" spellcheck="false"></label><label>音色 ID<input data-voice-id value="${escape(item.voice_id)}" spellcheck="false" autocomplete="off" placeholder="音色 ID"></label><button type="button" class="text-button" data-voice-remove>删除</button></div>`).join('')
+    `<div class="voice-row" data-index="${index}"><label>名称<input data-voice-name value="${escape(item.name)}" maxlength="16" autocomplete="off" spellcheck="false"></label><label>音色 ID<input data-voice-id value="${escape(item.voice_id)}" spellcheck="false" autocomplete="off" placeholder="音色 ID"></label><div class="voice-tail"><label class="inline library-switch"><input type="checkbox" data-voice-enabled ${item.enabled !== false ? 'checked' : ''}>启用</label><button type="button" class="text-button" data-voice-remove>删除</button></div></div>`).join('')
     : '<p class="section-description">还没有音色。添加名称和音色 ID 后，群里就可以用 /切换音色 名称。</p>';
 }
 const personalityLayers = ['身份', '处境', '声口', '性情', '欲求与底线', '关系', '矛盾', '盲区'];
@@ -682,10 +691,14 @@ function paintPersonalities() {
     const voices = personalityVoiceChoices();
     const voiceNames = voices.map(entry => entry.name.trim());
     const voice = item.voice || '';
-    const voiceOptions = [`<option value=""${voice ? '' : ' selected'}>不绑定</option>`].concat(voiceNames.map(entry =>
-      `<option value="${escape(entry)}"${entry === voice ? ' selected' : ''}>${escape(entry)}</option>`));
+    const voiceOptions = [`<option value=""${voice ? '' : ' selected'}>不绑定</option>`].concat(voices.map(entry => {
+      const name = entry.name.trim();
+      const mark = entry.enabled === false ? '（已关闭）' : '';
+      return `<option value="${escape(name)}"${name === voice ? ' selected' : ''}>${escape(name + mark)}</option>`;
+    }));
     if (voice && !voiceNames.includes(voice)) voiceOptions.push(`<option value="${escape(voice)}" selected>${escape(voice)}</option>`);
-    return `<div class="personality-card${open ? ' is-open' : ''}" data-index="${index}"><div class="personality-card-head"><label>名称<input data-personality-name value="${escape(item.name)}" maxlength="16" autocomplete="off" spellcheck="false" placeholder="未命名"></label><button type="button" class="text-button" data-personality-toggle aria-expanded="${open}">${open ? '收起' : '展开'}</button><button type="button" class="text-button" data-personality-remove>删除</button></div><div class="personality-body${open ? '' : ' hidden'}"><label class="personality-voice">音色<select data-personality-voice>${voiceOptions.join('')}</select></label><div class="editor-tabs personality-tabs" role="tablist" aria-label="人格层面">${tabs}</div>${panels}</div></div>`;
+    const enabled = item.enabled !== false;
+    return `<div class="personality-card${open ? ' is-open' : ''}" data-index="${index}"><div class="personality-card-head"><label>名称<input data-personality-name value="${escape(item.name)}" maxlength="16" autocomplete="off" spellcheck="false" placeholder="未命名"></label><label class="inline library-switch"><input type="checkbox" data-personality-enabled ${enabled ? 'checked' : ''}>启用</label><button type="button" class="text-button" data-personality-toggle aria-expanded="${open}">${open ? '收起' : '展开'}</button><button type="button" class="text-button" data-personality-remove>删除</button></div><div class="personality-body${open ? '' : ' hidden'}"><label class="personality-voice">音色<select data-personality-voice>${voiceOptions.join('')}</select></label><div class="editor-tabs personality-tabs" role="tablist" aria-label="人格层面">${tabs}</div>${panels}</div></div>`;
   }).join('') : '<p class="section-description">还没有人格。添加后按层面填写，空着的层不会发给模型。</p>';
 }
 function selectPersonalityTab(tab) {
@@ -841,7 +854,7 @@ $('#behavior-form').onsubmit = event => {
 $('#global-prompt').oninput = () => { personalityDirty = true; };
 $('#reply-limit').oninput = () => { personalityDirty = true; };
 $('#personality-add').onclick = () => {
-  personalityItems.push({name: '', layers: emptyLayers(), voice: '', previous: '', activeLayer: personalityLayers[0], open: true});
+  personalityItems.push({name: '', layers: emptyLayers(), voice: '', enabled: true, previous: '', activeLayer: personalityLayers[0], open: true});
   personalityDirty = true;
   paintPersonalities();
 };
@@ -850,6 +863,7 @@ $('#personality-list').oninput = event => {
   if (!card) return;
   const item = personalityItems[Number(card.dataset.index)];
   if (event.target.matches('[data-personality-name]')) item.name = event.target.value;
+  if (event.target.matches('[data-personality-enabled]')) item.enabled = event.target.checked;
   if (event.target.matches('[data-personality-voice]')) item.voice = event.target.value;
   if (event.target.matches('[data-personality-layer]')) {
     const name = event.target.dataset.personalityLayer;
@@ -900,14 +914,14 @@ $('#personality-form').onsubmit = event => {
     const typedLimit = $('#reply-limit').value.trim();
     const replyLimit = typedLimit === '' ? 600 : contextNumber(typedLimit, null);
     if (!Number.isInteger(replyLimit) || replyLimit < 1 || replyLimit > 8000) throw new Error('回复字数上限应为 1–8000 的整数');
-    config = await api('room-behavior', {global_prompt: $('#global-prompt').value, reply_limit: replyLimit, personalities: personalityItems.map(item => ({name: item.name.trim(), layers: emptyLayers(item.layers), voice: (item.voice || '').trim(), previous: item.previous || ''}))});
+    config = await api('room-behavior', {global_prompt: $('#global-prompt').value, reply_limit: replyLimit, personalities: personalityItems.map(item => ({name: item.name.trim(), layers: emptyLayers(item.layers), voice: (item.voice || '').trim(), enabled: item.enabled !== false, previous: item.previous || ''}))});
     personalityDirty = false;
     syncRoomBehavior();
     toast('人格提示词已生效');
   });
 };
 $('#voice-library-add').onclick = () => {
-  voiceLibraryItems.push({name: '', voice_id: ''});
+  voiceLibraryItems.push({name: '', voice_id: '', enabled: true});
   voiceLibraryDirty = true;
   paintVoiceLibrary();
 };
@@ -917,6 +931,7 @@ $('#voice-library-list').oninput = event => {
   const item = voiceLibraryItems[Number(card.dataset.index)];
   if (event.target.matches('[data-voice-name]')) item.name = event.target.value;
   if (event.target.matches('[data-voice-id]')) item.voice_id = event.target.value;
+  if (event.target.matches('[data-voice-enabled]')) item.enabled = event.target.checked;
   voiceLibraryDirty = true;
 };
 $('#voice-library-list').onclick = event => {
@@ -929,7 +944,7 @@ $('#voice-library-list').onclick = event => {
 $('#voice-library-form').onsubmit = event => {
   event.preventDefault();
   action(async () => {
-    config = await api('room-behavior', {voice_library: voiceLibraryItems.map(item => ({name: item.name.trim(), voice_id: item.voice_id.trim()}))});
+    config = await api('room-behavior', {voice_library: voiceLibraryItems.map(item => ({name: item.name.trim(), voice_id: item.voice_id.trim(), enabled: item.enabled !== false}))});
     voiceLibraryDirty = false;
     syncRoomBehavior();
     renderPrivateChat();

@@ -162,7 +162,8 @@ class SpeechController:
 
     def selected(self, room):
         state = self.members.voice_selection(room)
-        if not state.enabled:
+        # 音色库里关掉的那条，这次回复不合成。
+        if not state.enabled or not self.members.voice_library_allowed(state):
             return state, None
         with self._lock:
             client = self._client

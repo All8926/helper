@@ -37,6 +37,15 @@ class BehaviorError(ValueError):
     pass
 
 
+def item_enabled(item, label):
+    """每条人格或音色的开关。旧配置没写时视为打开。"""
+    if "enabled" not in item or item["enabled"] is None:
+        return True
+    if type(item["enabled"]) is not bool:
+        raise BehaviorError(f"{label}的开关应为开或关")
+    return item["enabled"]
+
+
 def normalize_personalities(raw):
     """整理人格库。没有配置就是空的，不预置任何人格。旧的整段提示词直接丢掉。"""
     from .personality import LAYER_NAMES
@@ -83,12 +92,14 @@ def normalize_personalities(raw):
         if not isinstance(previous, str) or len(previous) > 16:
             raise BehaviorError("原人格名称无效")
         seen.add(name)
-        result.append({"name": name, "layers": layers, "voice": voice.strip(), "previous": previous.strip()})
+        result.append({"name": name, "layers": layers, "voice": voice.strip(), "previous": previous.strip(),
+                       "enabled": item_enabled(item, f"人格「{name}」")})
     return result
 
 
 def public_personalities(items):
-    return [{"name": item["name"], "layers": dict(item["layers"]), "voice": item.get("voice", "")} for item in items]
+    return [{"name": item["name"], "layers": dict(item["layers"]), "voice": item.get("voice", ""),
+             "enabled": item.get("enabled", True)} for item in items]
 
 
 def normalize_voice_library(raw):
@@ -117,7 +128,7 @@ def normalize_voice_library(raw):
         if name in seen:
             raise BehaviorError(f"音色名称重复：{name}")
         seen.add(name)
-        result.append({"name": name, "voice_id": voice_id})
+        result.append({"name": name, "voice_id": voice_id, "enabled": item_enabled(item, f"音色「{name}」")})
     return result
 
 

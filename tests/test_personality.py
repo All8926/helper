@@ -82,6 +82,50 @@ class PersonalityTests(unittest.TestCase):
         prepare_switch(self.message("/切换人格 取消"), self.store)
         self.assertEqual(self.store.voice_selection(ROOM).voice_id, "a" * 32)
 
+    def test_closed_personality_stays_selected_but_leaves_commands_and_replies(self):
+        from wxbot_framework.room_behavior import BehaviorError
+        self.store.set_personality(ROOM, "嘴臭")
+        with self.assertRaises(BehaviorError):
+            self.store.apply_personalities([
+                {"name": "嘴臭", "layers": {"声口": "说话短。"}, "enabled": "no", "previous": "嘴臭"}])
+        self.store.apply_personalities([
+            {"name": "嘴臭", "layers": {"声口": "说话短。"}, "enabled": False, "previous": "嘴臭"},
+            {"name": "夸夸", "layers": {"声口": "夸。"}, "previous": "夸夸"},
+        ])
+        self.assertEqual(self.store.personality(ROOM).name, "嘴臭")
+        self.assertNotIn("嘴臭", self.store.prompts())
+        blocked = prepare_switch(self.message("/切换人格 嘴臭"), self.store)
+        self.assertEqual(blocked.data["personality_error"], "「嘴臭」已关闭，不能用指令切换。")
+        self.assertEqual(self.store.personality(ROOM).name, "嘴臭")
+        usage = prepare_switch(self.message("/切换人格"), self.store)
+        self.assertIn("夸夸", usage.data["personality_error"])
+        self.assertNotIn("嘴臭", usage.data["personality_error"])
+        provider = Mock(return_value="回答")
+        self.ctx._llm = Mock(chat=provider)
+        self.ctx.llm_for(self.message("问题")).chat("只回眼前这个人", "输入")
+        self.assertNotIn("你就是嘴臭", provider.call_args.args[0])
+        self.assertNotIn("说话短", provider.call_args.args[0])
+        self.assertIn("只回眼前这个人", provider.call_args.args[0])
+        self.store.apply_personalities([
+            {"name": "嘴臭", "layers": {"声口": "说话短。"}, "enabled": True, "previous": "嘴臭"},
+            {"name": "夸夸", "layers": {"声口": "夸。"}, "previous": "夸夸"},
+        ])
+        self.ctx.llm_for(self.message("问题")).chat("只回眼前这个人", "输入")
+        self.assertTrue(provider.call_args.args[0].startswith("你就是嘴臭"))
+
+    def test_closed_library_voice_is_not_applied_when_switching_personality(self):
+        self.store.apply_voice_library([{"name": "瑶音", "voice_id": "a" * 32, "enabled": False}])
+        self.store.apply_personalities([
+            {"name": "瑶", "layers": {"声口": "软。"}, "voice": "瑶音", "previous": "瑶"},
+        ])
+        self.store.set_voice(ROOM, "b" * 32, "别的")
+        prepared = prepare_switch(self.message("/切换人格 瑶"), self.store)
+        plugin = PersonalityPlugin()
+        plugin.on_load(self.ctx)
+        plugin.on_message(prepared, self.ctx)
+        self.assertEqual(self.store.voice_selection(ROOM).voice_id, "b" * 32)
+        self.assertEqual(self.backend.sent[-1][1], "已切换：瑶。")
+
     def test_personality_persists_and_isolated_from_other_groups_accounts_and_clear(self):
         state = self.store.set_personality(ROOM, "嘴臭")
         self.assertEqual(self.store.personality(OTHER_ROOM).name, "默认")

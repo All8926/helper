@@ -50,13 +50,17 @@ class Plugin:
                 if state.enabled and not current:
                     try:
                         _, voice = ctx.speech.selected(message.chat_id)
-                        current = voice.name
+                        current = voice.name if voice is not None else ''
                     except TTSError:
+                        current = ''
+                    if not current:
                         current = '未选择（请发送 /音色 名称）'
                 if state.enabled and not current.startswith('未选择'):
                     current += '（自动）' if state.mode == 'auto' else '（始终语音）'
+                if state.enabled and not self.members.voice_library_allowed(state):
+                    current += '（音色库已关闭，回复暂不使用）'
                 sections = [f'本群音色：{current}']
-                library = [item['name'] for item in self.members.voice_library]
+                library = [item['name'] for item in self.members.voice_library if item.get('enabled', True)]
                 if library:
                     sections.append('音色库：' + '、'.join(library) + '\n切换：/切换音色 名称')
                 if page == 1:
@@ -109,15 +113,20 @@ class Plugin:
     def _switch_library(self, message, name):
         """按音色库名称换成对应 ID。已经是自动语音时继续自动，否则改为始终语音。"""
         library = self.members.voice_library
+        available = [item for item in library if item.get('enabled', True)]
         if not name:
-            if not library:
+            if not available:
+                if library:
+                    return '音色库里的音色都已关闭，不能用指令切换。'
                 return '音色库还是空的。请先在管理台「群聊与会话 → 音色库」添加名称和音色 ID。\n用法：/切换音色 名称'
-            lines = [f"{item['name']}：{item['voice_id']}" for item in library]
+            lines = [f"{item['name']}：{item['voice_id']}" for item in available]
             return '音色库：\n' + '\n'.join(lines) + '\n\n用法：/切换音色 名称'
         match = next((item for item in library if item['name'] == name), None)
         if match is None:
-            listed = '、'.join(item['name'] for item in library) or '（空）'
+            listed = '、'.join(item['name'] for item in available) or '（空）'
             raise TTSError(f'音色库里没有「{name}」。可选：{listed}')
+        if not match.get('enabled', True):
+            raise TTSError(f'「{name}」已关闭，不能用指令切换。')
         current = self.members.voice_selection(message.chat_id)
         mode = 'auto' if current.enabled and current.mode == 'auto' else 'always'
         state = self.members.set_voice(message.chat_id, match['voice_id'], match['name'], mode=mode)

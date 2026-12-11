@@ -164,8 +164,8 @@ class SpeechTests(unittest.TestCase):
             {'name': '女生音', 'voice_id': female},
         ])
         self.assertEqual(self.new_store().voice_library, [
-            {'name': '男生音', 'voice_id': 'c' * 32},
-            {'name': '女生音', 'voice_id': female},
+            {'name': '男生音', 'voice_id': 'c' * 32, 'enabled': True},
+            {'name': '女生音', 'voice_id': female, 'enabled': True},
         ])
         with self.assertRaises(BehaviorError):
             self.store.apply_voice_library([{'name': '坏', 'voice_id': 'nope'}])
@@ -185,6 +185,39 @@ class SpeechTests(unittest.TestCase):
         self.assertEqual(self.store.voice_selection(OTHER_ROOM).voice_id, '')
         plugin.on_message(self.message('/查看音色'), self.ctx)
         self.assertIn('音色库：男生音、女生音', ''.join(row[1] for row in self.backend.sent))
+
+    def test_closed_library_voice_cannot_be_switched_and_is_left_out_of_replies(self):
+        self.setup_speech()
+        plugin = Plugin()
+        plugin.members = self.store
+        male, female = 'c' * 32, 'd' * 32
+        self.store.apply_voice_library([
+            {'name': '男生音', 'voice_id': male, 'enabled': False},
+            {'name': '女生音', 'voice_id': female},
+        ])
+        plugin.on_message(self.message('/切换音色'), self.ctx)
+        self.assertIn('女生音', self.backend.sent[-1][1])
+        self.assertNotIn('男生音', self.backend.sent[-1][1])
+        plugin.on_message(self.message('/切换音色 男生音'), self.ctx)
+        self.assertIn('已关闭', self.backend.sent[-1][1])
+        self.assertEqual(self.store.voice_selection(ROOM).voice_id, '')
+        plugin.on_message(self.message('/切换音色 女生音'), self.ctx)
+        self.assertEqual(self.store.voice_selection(ROOM).voice_id, female)
+        self.store.apply_voice_library([
+            {'name': '男生音', 'voice_id': male, 'enabled': False},
+            {'name': '女生音', 'voice_id': female, 'enabled': False},
+        ])
+        state, voice = self.speech.selected(ROOM)
+        self.assertTrue(state.enabled)
+        self.assertEqual(state.voice_id, female)
+        self.assertIsNone(voice)
+        self.assertFalse(self.speech.reply(self.ctx, self.message('说一句'), '说一句'))
+        plugin.on_message(self.message('/查看音色'), self.ctx)
+        listed = self.backend.sent[-1][1]
+        self.assertNotIn('音色库：', listed)
+        self.assertIn('音色库已关闭', listed)
+        plugin.on_message(self.message('/切换音色'), self.ctx)
+        self.assertIn('都已关闭', self.backend.sent[-1][1])
 
     def test_voice_command_changes_mode_and_keeps_the_voice(self):
         self.setup_speech()

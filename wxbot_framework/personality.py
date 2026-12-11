@@ -148,9 +148,14 @@ def prepare_switch(message, store):
     if not words or words[0] != "/切换人格":
         return message
     data = dict(message.data)
-    names = store.personality_names()
+    items = tuple(getattr(store, "personalities", ()) or ())
+    names = tuple(item["name"] for item in items if item.get("enabled", True))
     if len(words) != 2 or words[1] not in (*names, "取消"):
-        data["personality_error"] = "用法：/切换人格 " + "|".join((*names, "取消"))
+        target = words[1] if len(words) == 2 else ""
+        if target in {item["name"] for item in items}:
+            data["personality_error"] = f"「{target}」已关闭，不能用指令切换。"
+        else:
+            data["personality_error"] = "用法：/切换人格 " + "|".join((*names, "取消"))
     else:
         name = "默认" if words[1] == "取消" else words[1]
         data["personality_switch"] = store.set_personality(message.chat_id, name)

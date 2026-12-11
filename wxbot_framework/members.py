@@ -488,7 +488,8 @@ class MemberStore:
         return tuple(item["name"] for item in self.personalities)
 
     def prompts(self):
-        return {item["name"]: item["layers"] for item in self.personalities}
+        """回复只带上开着的人格。关掉的选择先留着，重新打开后再用。"""
+        return {item["name"]: item["layers"] for item in self.personalities if item.get("enabled", True)}
 
     def room_admins(self, room):
         with self._lock:
@@ -586,6 +587,7 @@ class MemberStore:
         items = normalize_personalities(raw)
         with self._lock:
             old = {item["name"]: item["layers"] for item in self.personalities}
+            old_enabled = {item["name"]: item.get("enabled", True) for item in self.personalities}
             for item in items:
                 previous = item["previous"]
                 source = previous or item["name"]
@@ -593,7 +595,10 @@ class MemberStore:
                     if previous not in old:
                         raise MemberError(f"找不到要改名的人格：{previous}")
                     self._rename_personality(previous, item["name"])
-                if old.get(source) not in (None, item["layers"]):
+                # 文案或开关变了，正在发出的旧回复作废。选择本身先留着。
+                layers_changed = old.get(source) not in (None, item["layers"])
+                enabled_changed = source in old_enabled and old_enabled[source] != item["enabled"]
+                if layers_changed or enabled_changed:
                     self._bump_personality(item["name"])
             new_names = {item["name"] for item in items}
             for room in self.groups:
@@ -837,8 +842,23 @@ class MemberStore:
             raise MemberError(VOICE_ID_HINT)
         return self.set_voice(room, chosen, self._voice_label(chosen, current), enabled=True, mode=mode)
 
+    def voice_library_allowed(self, state):
+        """当前音色正好对上已关闭的音色库条目时，这次回复不用它。库里没有的 ID 照常使用。"""
+        voice_id = state.voice_id or ""
+        if not voice_id:
+            return True
+        matches = [item for item in self.voice_library if item.get("voice_id") == voice_id]
+        if not matches:
+            return True
+        name = state.name or ""
+        if name and name != voice_id:
+            named = [item for item in matches if item.get("name") == name]
+            if named:
+                return named[0].get("enabled", True)
+        return any(item.get("enabled", True) for item in matches)
+
     def _personality_voice(self, name):
-        """人格绑定的音色库条目。没绑、或音色库里已经没有这个名称时，返回空。"""
+        """人格绑定的音色库条目。没绑、已关闭，或音色库里已经没有这个名称时，返回空。"""
         if not name or name == RESERVED_PERSONALITY:
             return None
         voice = ""
@@ -849,7 +869,7 @@ class MemberStore:
         if not voice:
             return None
         for item in self.voice_library:
-            if item["name"] == voice:
+            if item["name"] == voice and item.get("enabled", True):
                 return item
         return None
 
