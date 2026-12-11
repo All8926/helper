@@ -112,12 +112,13 @@ def persona_item(personalities, name):
 
 
 def persona_world(personalities, name, texts):
-    """当前人格启用时，按这几句文本选出关键词世界书。常驻条目不在这里。"""
-    return world_note(persona_item(personalities, name).get("world_book") or [], texts)
+    """世界书放进参考背景，不写进人设。常驻条目在前，关键词条目按当前文本匹配。"""
+    book = persona_item(personalities, name).get("world_book") or []
+    return "\n".join(part for part in (constant_lore(book), world_note(book, texts)) if part)
 
 
 def constant_lore(entries, limit=CONSTANT_LORE_LIMIT):
-    """常驻条目按原顺序接在人设后面。关键词条目不进这里。"""
+    """常驻条目只作为背景。关键词条目不进这里。"""
     chosen, used = [], 0
     for item in entries or ():
         if not item.get("enabled", True) or not item.get("constant"):

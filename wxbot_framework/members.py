@@ -15,7 +15,7 @@ from .account import validate_account
 from .config import validate_name
 from .memory import DIARY_DAYS, SOURCE_CHARS, SOURCE_LINE_CHARS, SOURCE_LINES
 from .room_behavior import (BehaviorError, RESERVED_PERSONALITY,
-                            alias_mentioned as name_mentioned, constant_lore, normalize_personalities,
+                            alias_mentioned as name_mentioned, normalize_personalities,
                             normalize_private_chat, normalize_room_setting, normalize_voice_library,
                             persona_signature, public_personalities, normalize_global_prompt,
                             normalize_reply_limit, write_json)
@@ -506,18 +506,8 @@ class MemberStore:
         return tuple(item["name"] for item in self.personalities)
 
     def prompts(self):
-        """回复只带上开着的人格。常驻世界书接在人设后面。关掉的选择先留着。"""
-        result = {}
-        for item in self.personalities:
-            if not item.get("enabled", True):
-                continue
-            prompt = item.get("prompt", "") or ""
-            lore = constant_lore(item.get("world_book"))
-            if lore:
-                lore = "【常驻设定】\n这些是你知道的背景和写法约束，不是要发出去的旁白。\n" + lore
-                prompt = (prompt + "\n\n" + lore).strip() if prompt else lore
-            result[item["name"]] = prompt
-        return result
+        """回复只带上开着的人设正文。世界书另走参考背景，不写进人设。"""
+        return {item["name"]: item.get("prompt", "") for item in self.personalities if item.get("enabled", True)}
 
     def card_systems(self):
         """角色卡 system_prompt。请求开始时复制一份，不写进人设正文。"""
