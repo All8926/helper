@@ -391,16 +391,16 @@ def _embedding_block(raw):
     api_key = raw.get("api_key", "")
     timeout = raw.get("timeout_seconds", 8)
     if not isinstance(base_url, str) or not isinstance(model, str) or not isinstance(api_key, str):
-        raise ValueError("embedding 的地址、模型和密钥应为字符串")
+        raise ValueError("向量模型的地址、模型名和密钥应为字符串")
     if len(api_key) > 1024 or any(ord(char) < 32 for char in api_key):
-        raise ValueError("embedding.api_key 格式不正确")
+        raise ValueError("向量密钥格式不正确")
     base_url, model = base_url.strip().rstrip("/"), model.strip()
     if base_url and not acceptable_url(base_url):
-        raise ValueError("embedding.base_url 应为不含认证信息的 HTTPS 地址；本机回环地址可使用 HTTP")
+        raise ValueError("向量接口地址应为不含认证信息的 HTTPS 地址；本机回环地址可使用 HTTP")
     if type(timeout) is bool or type(timeout) not in (int, float) or not math.isfinite(timeout) or not 1 <= timeout <= 20:
-        raise ValueError("embedding.timeout_seconds 应为 1–20 秒")
+        raise ValueError("向量超时应为 1–20 秒")
     if len(model) > 200:
-        raise ValueError("embedding.model 过长")
+        raise ValueError("向量模型名过长")
     return {"base_url": base_url, "model": model, "api_key": api_key.strip(), "timeout_seconds": float(timeout)}
 
 
@@ -468,20 +468,19 @@ def load_memory_config(path):
 
 
 def embed_texts(options, texts):
-    """OpenAI 兼容的嵌入接口。失败由调用方决定退回关键词。"""
+    """把文本发给配置里的完整向量地址。地址原样使用，失败由调用方退回关键词。"""
     block = options["embedding"]
-    url = block["base_url"] if block["base_url"].endswith("/embeddings") else block["base_url"] + "/embeddings"
-    result = post_json(url, {"model": block["model"], "input": list(texts)}, block["timeout_seconds"],
-                       block["api_key"], label="嵌入")
+    result = post_json(block["base_url"], {"model": block["model"], "input": list(texts)}, block["timeout_seconds"],
+                       block["api_key"], label="向量")
     rows = result.get("data") if isinstance(result, dict) else None
     if not isinstance(rows, list) or len(rows) != len(texts):
-        raise LLMError("嵌入接口没有返回对应的向量")
+        raise LLMError("向量接口没有返回对应的向量")
     ordered = sorted(rows, key=lambda item: item.get("index", 0) if isinstance(item, dict) else 0)
     vectors = []
     for item in ordered:
         vector = item.get("embedding") if isinstance(item, dict) else None
         if not isinstance(vector, list) or not vector or not all(isinstance(number, (int, float)) for number in vector):
-            raise LLMError("嵌入接口返回的向量不可用")
+            raise LLMError("向量接口返回的向量不可用")
         vectors.append([float(number) for number in vector])
     return vectors
 
@@ -820,7 +819,7 @@ def background_text(members, room, speaker_ids, query, config_path=None):
                 vector = [item for item in store.search_vector(room, found[0], options["embedding"]["model"], 8)
                           if item["id"] in {row["id"] for row in pool}]
             except (LLMError, ValueError, OSError):
-                logging.getLogger("Memory").warning("嵌入检索失败，本轮只用关键词")
+                logging.getLogger("Memory").warning("向量检索失败，本轮只用关键词")
         related = trim_items(merge_ranked(keyword, vector, 8), ARCHIVE_CHARS)[:ARCHIVE_ITEMS]
         shown = resident + related
         return render_background(state["summary"], resident, related, _labels(members, room, shown))
@@ -847,7 +846,8 @@ def _client(options):
     from .llm import LLMClient
     return LLMClient({"base_url": options["base_url"], "api_key": options["api_key"], "model": options["model"],
                       "timeout_seconds": options["timeout_seconds"], "max_tokens": options["max_tokens"],
-                      "json_mode": True, "extra_body": {}, "web_search": None, "vision": None, "decision": None})
+                      "json_mode": True, "as_endpoint": True, "extra_body": {}, "web_search": None,
+                      "vision": None, "decision": None})
 
 
 def _vectors_for(options, texts):
@@ -856,7 +856,7 @@ def _vectors_for(options, texts):
     try:
         vectors = embed_texts(options, texts)
     except (LLMError, ValueError, OSError):
-        logging.getLogger("Memory").warning("写入记忆时嵌入失败，条目先不带向量")
+        logging.getLogger("Memory").warning("写入记忆时向量失败，条目先不带向量")
         return {}
     model = options["embedding"]["model"]
     return {_norm(text): (vector, model) for text, vector in zip(texts, vectors)}

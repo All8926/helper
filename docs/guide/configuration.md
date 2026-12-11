@@ -231,18 +231,18 @@
 
 记忆整理单独放在 `memory_config.json`，由 `bot_config.json` 的 `memory_config_file` 指定。网页「模型与语音 → 记忆模型」可以保存多份并切换。模型名、地址或密钥留空时，这次不整理，也不会改用对话模型。
 
-整理模型使用 Chat Completions，程序在 `base_url` 后追加 `/chat/completions`。嵌入模型使用 OpenAI 兼容的 `/embeddings`。嵌入没配、超时或向量对不上时，检索退回关键词，不挡住回复。记忆请求不计入对话用量，也不占用对话的每日上限。
+记忆模型和向量模型的地址都是厂商给出的完整请求地址，程序原样 POST，不会再追加路径。记忆模型接收对话请求，例如火山方舟 `https://ark.cn-beijing.volces.com/api/v3/chat/completions`。向量模型接收文本向量请求，正文是 `{"model","input":["文本"]}`，例如火山方舟 `https://ark.cn-beijing.volces.com/api/v3/embeddings`。向量没配、超时或结果对不上时，检索退回关键词，不挡住回复。记忆请求不计入对话用量，也不占用对话的每日上限。
 
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
-| `base_url` | 空 | 整理模型的接口地址 |
-| `model` | 空 | 整理模型名。留空则不整理 |
-| `api_key` | 空 | 整理模型密钥。页面不回显原文 |
+| `base_url` | 空 | 记忆模型的完整请求地址，原样 POST |
+| `model` | 空 | 记忆模型名。留空则不整理 |
+| `api_key` | 空 | 记忆模型密钥。页面不回显原文 |
 | `timeout_seconds` | `60` | 1–60 秒 |
 | `max_tokens` | `2000` | 128–4096 |
-| `embedding.base_url` | 空 | 嵌入接口地址。留空则只用关键词 |
-| `embedding.model` | 空 | 嵌入模型名 |
-| `embedding.api_key` | 空 | 嵌入密钥，和整理模型分开保存 |
+| `embedding.base_url` | 空 | 向量模型的完整请求地址。留空则只用关键词 |
+| `embedding.model` | 空 | 向量模型名 |
+| `embedding.api_key` | 空 | 向量密钥，和记忆模型分开保存 |
 | `embedding.timeout_seconds` | `8` | 1–20 秒 |
 
 扩展对象最多 16 KiB，不能覆盖 `model`、`messages`、`stream`、`response_format`、令牌上限、`tools`、`tool_choice` 或认证字段，密钥只填 `api_key`。

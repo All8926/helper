@@ -430,7 +430,15 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .check-row label { margin-top: var(--space-4); }
 .form-footer { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); margin-top: var(--space-6); padding-top: var(--space-5); border-top: 1px solid var(--rule); font-size: 12px; color: var(--muted); }
 .model-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-6); align-items: start; }
-#decision-form { grid-column: 1 / -1; }
+#decision-form, #memory-form { grid-column: 1 / -1; }
+.memory-split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-5); margin-top: var(--space-4); }
+.memory-pane { min-width: 0; padding: var(--space-5); border: 1px solid var(--rule); border-radius: 12px; }
+.memory-pane h3 { margin: 0; }
+.memory-pane > .group-name-hint { margin-top: var(--space-2); }
+.memory-pane > label { margin-top: var(--space-4); }
+.memory-pane .field-pair { margin-top: var(--space-4); }
+.memory-pane .field-pair label { margin-top: 0; }
+input.endpoint { font-family: var(--font-data); font-size: 12px; }
 .profile-bar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-2); margin: var(--space-3) 0 var(--space-2); }
 .profile-bar label { margin: 0; flex: 1 1 150px; }
 .profile-bar .secondary, .profile-bar .text-button { margin-bottom: 1px; }
@@ -527,7 +535,8 @@ dialog .note { margin-top: var(--space-3); }
 @media (max-width: 1000px) {
   .robot-toolbar > label { display: none; }
   .robot-toolbar select { width: 200px; }
-  .model-columns { grid-template-columns: 1fr; gap: 0; }
+  .model-columns, .memory-split { grid-template-columns: 1fr; gap: 0; }
+  .memory-split { gap: var(--space-4); }
   .settings-columns { grid-template-columns: 1fr; gap: var(--space-6); }
   .groups-split, .groups-reply, .behavior-layout, #groups-panel-persona #personality-list { grid-template-columns: 1fr; }
   .discovered-section { min-height: auto; }

@@ -286,7 +286,7 @@ def _merge_embedding(previous, incoming, clear):
     if incoming is None and not clear:
         return stored
     if incoming is not None and not isinstance(incoming, dict):
-        raise ProfileError("embedding 应为 JSON 对象")
+        raise ProfileError("向量模型配置应为 JSON 对象")
     draft = dict(stored)
     if isinstance(incoming, dict):
         for key in ("base_url", "model", "timeout_seconds"):
@@ -294,7 +294,7 @@ def _merge_embedding(previous, incoming, clear):
                 draft[key] = incoming[key]
         key = incoming.get("api_key", "")
         if not isinstance(key, str) or len(key) > 1024 or any(ord(char) < 32 for char in key):
-            raise ProfileError("embedding 密钥格式不正确")
+            raise ProfileError("向量密钥格式不正确")
         if key.strip():
             draft["api_key"] = key.strip()
     if clear:

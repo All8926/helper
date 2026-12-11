@@ -8,8 +8,9 @@ from unittest.mock import Mock, patch
 
 from wxbot_framework.llm import LLMError
 from wxbot_framework.members import MemberStore
-from wxbot_framework.memory import (MemoryStore, MemoryWorker, background_text, build_batches,
-                                    merge_ranked, normalize_summary_text, parse_ops, pending_messages)
+from wxbot_framework.memory import (MemoryStore, MemoryWorker, _client, background_text, build_batches,
+                                    embed_texts, merge_ranked, normalize_memory, normalize_summary_text,
+                                    parse_ops, pending_messages)
 from wxbot_framework.sdk import Message
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -59,6 +60,24 @@ class PureTests(unittest.TestCase):
         batches = build_batches(messages)
         self.assertEqual(len(batches), 2)
         self.assertEqual(len(batches[0]), 7)
+
+    def test_configured_urls_are_posted_unchanged(self):
+        options = normalize_memory({
+            "base_url": "https://ark.cn-beijing.volces.com/api/v3/chat/completions",
+            "api_key": "secret", "model": "doubao-seed", "timeout_seconds": 20, "max_tokens": 200,
+            "embedding": {"base_url": "https://ark.cn-beijing.volces.com/api/v3/embeddings",
+                          "api_key": "secret", "model": "doubao-embedding-text-240715", "timeout_seconds": 8},
+        })
+        self.assertEqual(_client(options).endpoint, options["base_url"])
+        seen = {}
+
+        def fake_post(url, payload, timeout, api_key, label="大模型"):
+            seen["url"] = url
+            return {"data": [{"index": 0, "embedding": [0.2, 0.4]}]}
+
+        with patch("wxbot_framework.memory.post_json", fake_post):
+            self.assertEqual(embed_texts(options, ["火锅"]), [[0.2, 0.4]])
+        self.assertEqual(seen["url"], options["embedding"]["base_url"])
 
     def test_merge_prefers_items_found_by_both_sides(self):
         keyword = [{"id": "a"}, {"id": "b"}]

@@ -370,8 +370,12 @@ class LLMClient:
             valid = False
         if not valid or any(ch.isspace() or ord(ch) < 32 for ch in base_url):
             raise ValueError("大模型 base_url 应为不含认证信息的 HTTPS 地址；本机回环地址可使用 HTTP")
-        self.endpoint = (self.base_url if self.base_url.endswith("/chat/completions")
-                         else self.base_url + "/chat/completions")
+        # 记忆模型填写厂商给的完整地址，原样发送。对话模型仍在地址后补 /chat/completions。
+        if options.get("as_endpoint") is True:
+            self.endpoint = self.base_url
+        else:
+            self.endpoint = (self.base_url if self.base_url.endswith("/chat/completions")
+                             else self.base_url + "/chat/completions")
         self._deepseek_official = (parsed.scheme == "https" and parsed.hostname == "api.deepseek.com"
                                   and parsed.port in (None, 443))
         self._worldguide = is_worldguide_url(self.base_url)
