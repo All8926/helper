@@ -467,22 +467,50 @@ def load_memory_config(path):
     return normalize_memory(raw)
 
 
+def _multimodal_embedding(url, model):
+    """方舟多模态向量接口不接受字符串列表，要按类型逐条发送。"""
+    path = url.rstrip("/").lower()
+    return path.endswith("/embeddings/multimodal") or "embedding-vision" in model.lower()
+
+
+def _as_vector(value):
+    if not isinstance(value, list) or not value or not all(isinstance(number, (int, float)) and not isinstance(number, bool) for number in value):
+        raise LLMError("向量接口返回的向量不可用")
+    return [float(number) for number in value]
+
+
+def _read_vectors(result, expected):
+    data = result.get("data") if isinstance(result, dict) else None
+    if isinstance(data, dict):
+        vectors = [_as_vector(data.get("embedding"))]
+    elif isinstance(data, list):
+        ordered = sorted(data, key=lambda item: item.get("index", 0) if isinstance(item, dict) else 0)
+        vectors = [_as_vector(item.get("embedding") if isinstance(item, dict) else None) for item in ordered]
+    else:
+        raise LLMError("向量接口没有返回对应的向量")
+    if len(vectors) != expected:
+        raise LLMError("向量接口没有返回对应的向量")
+    return vectors
+
+
 def embed_texts(options, texts):
     """把文本发给配置里的完整向量地址。地址原样使用，失败由调用方退回关键词。"""
     block = options["embedding"]
-    result = post_json(block["base_url"], {"model": block["model"], "input": list(texts)}, block["timeout_seconds"],
+    texts = list(texts)
+    if _multimodal_embedding(block["base_url"], block["model"]):
+        # 多模态接口把整段 input 合成一条向量，所以每段文字单独请求。
+        vectors = []
+        for text in texts:
+            result = post_json(block["base_url"], {
+                "model": block["model"], "encoding_format": "float",
+                "instructions": "Target_modality: text.\nInstruction: Represent the text for semantic retrieval of chat memories.\nQuery:",
+                "input": [{"type": "text", "text": text}],
+            }, block["timeout_seconds"], block["api_key"], label="向量")
+            vectors.extend(_read_vectors(result, 1))
+        return vectors
+    result = post_json(block["base_url"], {"model": block["model"], "input": texts}, block["timeout_seconds"],
                        block["api_key"], label="向量")
-    rows = result.get("data") if isinstance(result, dict) else None
-    if not isinstance(rows, list) or len(rows) != len(texts):
-        raise LLMError("向量接口没有返回对应的向量")
-    ordered = sorted(rows, key=lambda item: item.get("index", 0) if isinstance(item, dict) else 0)
-    vectors = []
-    for item in ordered:
-        vector = item.get("embedding") if isinstance(item, dict) else None
-        if not isinstance(vector, list) or not vector or not all(isinstance(number, (int, float)) for number in vector):
-            raise LLMError("向量接口返回的向量不可用")
-        vectors.append([float(number) for number in vector])
-    return vectors
+    return _read_vectors(result, len(texts))
 
 
 def _fts_delete(db, item_id):

@@ -79,6 +79,23 @@ class PureTests(unittest.TestCase):
             self.assertEqual(embed_texts(options, ["火锅"]), [[0.2, 0.4]])
         self.assertEqual(seen["url"], options["embedding"]["base_url"])
 
+    def test_multimodal_vector_sends_typed_text_and_reads_one_embedding(self):
+        seen = []
+
+        def fake_post(url, payload, timeout, api_key, label="大模型"):
+            seen.append(payload["input"])
+            return {"data": {"embedding": [0.1, 0.2], "object": "embedding"}}
+
+        options = normalize_memory({
+            "embedding": {
+                "base_url": "https://ark.cn-beijing.volces.com/api/v3/embeddings/multimodal",
+                "api_key": "secret", "model": "doubao-embedding-vision-251215", "timeout_seconds": 8,
+            },
+        })
+        with patch("wxbot_framework.memory.post_json", fake_post):
+            self.assertEqual(embed_texts(options, ["火锅", "爬山"]), [[0.1, 0.2], [0.1, 0.2]])
+        self.assertEqual(seen, [[{"type": "text", "text": "火锅"}], [{"type": "text", "text": "爬山"}]])
+
     def test_merge_prefers_items_found_by_both_sides(self):
         keyword = [{"id": "a"}, {"id": "b"}]
         vector = [{"id": "b"}, {"id": "c"}]
