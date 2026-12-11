@@ -43,7 +43,9 @@ def system_with_personality(system, state, prompts=None, *, plain=False, card_sy
         "能看见的图片已经附在对应用户消息里。回复只讲画面里的内容，不要提文件路径，也不要说明这是一条图片消息。"
         "写成「[图片]」或「[图片：原图不在本机]」的，是你没看见的图，不要装看见。"
         "一旦不调工具直接输出文字，本轮就会立刻发出并结束，所以不要用文字说“等我查一下”。"
-        "不需要查资料时直接回复。"
+        "不需要查资料时直接回复。\n"
+        "这条会直接发到微信。只写你要发出的那句话，不要写括号、动作、神态、心理或旁白，也不要交代你怎么改写的。"
+        "角色系统提示里明确允许的旁白才可以写。"
     )
     if not plain or state.name == "默认":
         parts = [task or "直接回应最后一条用户发言。"]
@@ -65,7 +67,7 @@ def system_with_personality(system, state, prompts=None, *, plain=False, card_sy
     if card:
         parts.append(card)
     parts.extend((compose_character(state.name, prompt),
-                  f"你是{state.name}。人设是你这个人，不是一段要照抄的旁白或剧本。",
+                  f"你是{state.name}。上面决定你知道什么、会怎么想，不是一段要照抄的旁白。",
                   task or "直接回应最后一条用户发言。"))
     if note:
         parts.append(note)

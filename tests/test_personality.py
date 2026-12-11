@@ -380,7 +380,7 @@ class PersonalityTests(unittest.TestCase):
         self.assertNotIn("请用短句", system)
         self.assertEqual([line.split("：", 1)[1] for line in user[0]["content"].splitlines()],
                          ["我今天第0次摸鱼", "我今天第1次摸鱼", "我今天第2次摸鱼"])
-        self.assertTrue(user[-1]["content"].endswith("：我今天又摸鱼了"))
+        self.assertIn("：我今天又摸鱼了\n\n【发送格式】", user[-1]["content"])
         self.assertNotIn(CAT, json.dumps(user, ensure_ascii=False))
         self.assertEqual(self.backend.sent[-1][2], msg.data["native_message_id"])
         self.assertFalse(self.backend.sent[-1][1].startswith("@"))

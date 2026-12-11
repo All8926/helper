@@ -247,7 +247,8 @@ class PluginTests(unittest.TestCase):
         system, turns, tools = self.spoken[0]
         self.assertNotIn("禁止聊政治", system)
         self.assertEqual([item["role"] for item in turns], ["user", "assistant", "user"])
-        self.assertEqual([item["content"][-5:] for item in turns], ["今晚吃什么", "这是回答。", "那明天吃啥"])
+        self.assertEqual([item["content"].split("【发送格式】", 1)[0].strip()[-5:] for item in turns],
+                         ["今晚吃什么", "这是回答。", "那明天吃啥"])
         self.assertIn("喜欢火锅", system)
         self.assertIn("search_history", tools)
         self.assertNotIn("view_image", tools)
@@ -321,7 +322,7 @@ class PluginTests(unittest.TestCase):
         self.assertEqual(self.spoken, [])
         self.plugin._watch_once(now=1121)
         self.assertEqual(self.backend.sent, [(ROOM, "我推荐香山")])
-        self.assertTrue(self.spoken[0][1][-1]["content"].endswith("：好啊去哪座山"))
+        self.assertIn("：好啊去哪座山\n\n【发送格式】", self.spoken[0][1][-1]["content"])
         line("香山人多吗", 3)
         self.plugin._watch_once(now=1300)
         self.assertEqual(len(self.spoken), 1)

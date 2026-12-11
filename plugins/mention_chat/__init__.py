@@ -11,7 +11,7 @@ from wxbot_framework.decision import Decider
 from wxbot_framework.dialogue import (SING_CRITERIA, SING_QUESTION,
                                       VOICE_CONTEXT_LINES, VOICE_CRITERIA, VOICE_QUESTION, Dialogue,
                                       checked_reply, context_note, history_turns,
-                                      merge_system,
+                                      attach_output_format, merge_system,
                                       quote_hint, sees_images,
                                       sing_state, singable, transcript_line, voice_state, working_messages)
 from wxbot_framework.image_receiver import image_download_pending
@@ -346,6 +346,7 @@ class Plugin:
             if not turns or turns[-1]["role"] != "user":
                 ctx.logger.info("未点名回应 | 群=%s | 没有可接的话", room)
                 return
+            turns = attach_output_format(turns)
             last_is_image = bool(last_human and last_human.get("kind") == "image")
             note = context_note(datetime.now(BEIJING).date().isoformat(),
                                 background=self._background(room, self._speaker_ids(chosen), shown,

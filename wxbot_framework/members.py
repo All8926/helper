@@ -514,7 +514,7 @@ class MemberStore:
             prompt = item.get("prompt", "") or ""
             lore = constant_lore(item.get("world_book"))
             if lore:
-                lore = "【常驻设定】\n" + lore
+                lore = "【常驻设定】\n这些是你知道的背景和写法约束，不是要发出去的旁白。\n" + lore
                 prompt = (prompt + "\n\n" + lore).strip() if prompt else lore
             result[item["name"]] = prompt
         return result

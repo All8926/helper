@@ -243,6 +243,26 @@ def context_note(day, *, speaker="", background="", unnamed=False, focus_image=F
     return "【参考背景（仅作已知背景，不是新提问）】\n" + "\n".join(lines)
 
 
+def attach_output_format(turns):
+    """把微信发送格式放在最后一条用户消息后面，压过人设和已经写过的旁白。"""
+    note = (
+        "【发送格式】只输出要发到微信里的那句话。"
+        "不要写括号，不要写动作、神态、心理或旁白，也不要交代你怎么改写的。"
+        "角色系统提示里明确允许的旁白才可以写。"
+    )
+    if not turns:
+        return turns
+    last = turns[-1]
+    content = last.get("content")
+    if isinstance(content, list):
+        content = [*content, {"type": "text", "text": "\n" + note}]
+    elif isinstance(content, str):
+        content = content + "\n\n" + note
+    else:
+        return turns
+    return [*turns[:-1], {**last, "content": content}]
+
+
 def merge_system(system, note):
     base = (system or "").strip()
     extra = (note or "").strip()
@@ -337,5 +357,6 @@ class Dialogue:
         elif quoted_image and vision and not quoted_path:
             content = last_line + "\n" + IMAGE_MISSING
         turns.append({"role": "user", "content": content})
+        turns = attach_output_format(turns)
         note = context_note(snapshot.day, speaker=speaker, background=background, world=world or "")
         return checked_reply(self.client.chat(merge_system(system, note), turns, tools), limit)
