@@ -3,26 +3,24 @@
 先问决策模型现在该不该说，该说再由对话模型写一句，直接发到群里。"""
 import threading
 import time
-from dataclasses import replace
 from datetime import datetime
 
 from wxbot_framework import proactive as pro
 from wxbot_framework.chat_tools import chat_tools
 from wxbot_framework.decision import Decider
-from wxbot_framework.dialogue import (PROMPT_DIARY_DAYS, SING_CRITERIA, SING_QUESTION,
+from wxbot_framework.dialogue import (SING_CRITERIA, SING_QUESTION,
                                       VOICE_CONTEXT_LINES, VOICE_CRITERIA, VOICE_QUESTION, Dialogue,
-                                      checked_reply, context_note, history_turns, image_catalog, merge_system,
-                                      quote_hint, quoted_image_token,
+                                      checked_reply, context_note, history_turns, merge_system,
+                                      quote_hint, sees_images,
                                       sing_state, singable, transcript_line, voice_state, working_messages)
 from wxbot_framework.image_receiver import image_download_pending
 from wxbot_framework.llm import LLMError
 from wxbot_framework.members import BEIJING, SnapshotExpired
-from wxbot_framework.memory import MemoryWorker, public_memory
-from wxbot_framework.mentions import strip_at_labels
+from wxbot_framework.memory import QUERY_CHARS, attach_memory_worker, background_text, release_memory_worker
 from wxbot_framework.pacing import counting_send, describe_send
 from wxbot_framework.personality import PersonalityExpired, personality_text
 from wxbot_framework.quoted import reference
-from wxbot_framework.room_behavior import is_slash_command
+from wxbot_framework.room_behavior import is_slash_command, persona_world
 from wxbot_framework.sdk import Message
 from wxbot_framework.speech import deliver_model_reply
 from wxbot_framework.tts import TTSError
@@ -43,7 +41,7 @@ class Plugin:
             raise ValueError("艾特上下文对话需要 history_enabled: true")
         ctx.llm  # 启动时核对配置，不请求接口。
         self.ctx = ctx
-        self.memory = MemoryWorker(ctx)
+        self.memory = attach_memory_worker(self.members, getattr(ctx, "memory_config_path", None), ctx.logger)
         self.listener = pro.RoomListener()
         self._watch_stop = threading.Event()
         self._watch = threading.Thread(target=self._watch_loop, args=(ctx,), name="UnnamedReplyWatch", daemon=True)
@@ -51,9 +49,7 @@ class Plugin:
 
     def on_unload(self, ctx):
         self._closed = True
-        worker = getattr(self, "memory", None)
-        if worker is not None:
-            worker.stop()
+        release_memory_worker(self.members)
         stop = getattr(self, "_watch_stop", None)
         if stop is not None:
             stop.set()
@@ -155,16 +151,17 @@ class Plugin:
         except (SnapshotExpired, PersonalityExpired):
             ctx.logger.info("艾特对话已取消：记录或人格状态已变更")
 
-    def _with_quoted_image(self, message, snapshot):
-        """引用图若比这条消息更晚才写入流水，仍补进这次上下文。"""
+    def _quoted_path(self, message):
+        """引用图还在本机时返回路径。路径只给程序读文件。"""
         quoted = reference(message)
         native = message.data.get("quoted_message_id") if quoted is not None and quoted.kind == "image" else ""
-        token = self.images.token_for(native) if native else ""
-        if not token or any(row.get("media_ref") == token for row in snapshot.messages):
-            return snapshot
-        extra = {"kind": "image", "media_ref": token, "text": "", "speaker": quoted.author or "群友",
-                 "received_at": datetime.now(BEIJING).isoformat(), "bot_generated": 0}
-        return replace(snapshot, messages=snapshot.messages + (extra,))
+        return self.images.by_id(native) if native else ""
+
+    def _world(self, name, rows, current=""):
+        texts = [row.get("text") or "" for row in list(rows)[-2:]]
+        if current:
+            texts.append(current)
+        return persona_world(self.members.personalities, name, texts)
 
     def _answer_later(self, message, ctx, native):
         """引用图还在下载时，文件一到就回复，最多等 5 秒。"""
@@ -180,12 +177,12 @@ class Plugin:
         speakers = self._speakers(snapshot.messages)
         speakers[snapshot.speaker_name] = message.sender_id
         tools = chat_tools(ctx.llm, self.members, room, speakers=speakers)
-        snapshot = self._with_quoted_image(message, snapshot)
         reply = Dialogue(ctx.llm_for(message, personality=personality)).reply(
-            snapshot, diary=self.members.recent_digests(room, PROMPT_DIARY_DAYS),
-            memory=self.members.facts_for(room, message.sender_id), tools=tools,
+            snapshot, background=self._background(room, [message.sender_id], snapshot.messages, snapshot.current),
+            tools=tools,
             system=self.members.global_prompt, limit=self.members.reply_limit,
-            quote=quote_hint(message), quoted_image=quoted_image_token(message, self.images))
+            quote=quote_hint(message), quoted_image=self._quoted_path(message),
+            world=self._world(personality.name, snapshot.messages, snapshot.current))
         reply = personality_text(reply, personality.name)
         ctx.logger.info("对话正文 | 群=%s | %s", room, reply)
         model_seconds = time.perf_counter() - started
@@ -274,13 +271,17 @@ class Plugin:
         return send_seconds, send_detail
 
     def _remember(self, message, snapshot, reply):
-        """档案在发出之后才排队，不占用这次回复的等待。"""
+        """回复发出后才排队整理，不占用这次回复的等待。"""
         worker = getattr(self, "memory", None)
-        if worker is None or message.sender_id == self.members.account:
-            return
-        user_text = " ".join(strip_at_labels(snapshot.current).split())[:200]
-        worker.remember(message.chat_id, message.sender_id, snapshot.speaker_name,
-                        user_text, " ".join(reply.split())[:200], snapshot.generation)
+        if worker is not None:
+            worker.schedule(message.chat_id)
+
+    def _background(self, room, speaker_ids, rows, current):
+        texts = [row.get("text") or "" for row in rows if row.get("text")]
+        if current:
+            texts.append(current)
+        query = "\n".join(texts)[-QUERY_CHARS:]
+        return background_text(self.members, room, speaker_ids, query, getattr(self.memory, "config_path", None))
 
     def _watch_loop(self, ctx):
         """定时检查各群：有人说完就等安静再判断，平时也按看群间隔看一眼。"""
@@ -339,14 +340,18 @@ class Plugin:
             tools = chat_tools(ctx.llm, self.members, room, speakers=self._speakers(chosen))
             cutoff = chosen.index(last_human) + 1 if last_human in chosen else len(chosen)
             shown = chosen[:cutoff]
-            turns = history_turns(shown, bot_id=bot)
+            vision = sees_images(ctx.llm)
+            turns = history_turns(shown, bot_id=bot, vision=vision)
             if not turns or turns[-1]["role"] != "user":
-                ctx.logger.info("未点名回应 | 群=%s | 图片之外没有可接的话", room)
+                ctx.logger.info("未点名回应 | 群=%s | 没有可接的话", room)
                 return
+            last_is_image = bool(last_human and last_human.get("kind") == "image")
             note = context_note(datetime.now(BEIJING).date().isoformat(),
-                                diary=self.members.recent_digests(room, PROMPT_DIARY_DAYS),
-                                people=self._people(room, chosen), images=image_catalog(shown),
-                                unnamed=True, focus_image=bool(last_human and last_human.get("kind") == "image"))
+                                background=self._background(room, self._speaker_ids(chosen), shown,
+                                                            (last_human or {}).get("text") or ""),
+                                unnamed=True, focus_image=last_is_image and vision,
+                                blind_image=last_is_image and not vision,
+                                world=self._world(personality.name, shown, (last_human or {}).get("text") or ""))
             reply = ctx.llm_for(anchor, personality=personality).chat(
                 merge_system(self.members.global_prompt, note), turns, tools)
             reply = personality_text(checked_reply(pro.clean_reply(reply), self.members.reply_limit), personality.name)
@@ -375,21 +380,21 @@ class Plugin:
         except Exception:
             ctx.logger.warning("未点名回应已发出，但没有写入群流水")
         ctx.logger.info("未点名回应 | 群=%s | 触发=%s | 已发送 | %.2f秒", room, label, time.perf_counter() - started)
+        worker = getattr(self, "memory", None)
+        if worker is not None:
+            worker.schedule(room)
 
-    def _people(self, room, rows):
-        """窗口里最近说话的几位群友的档案。"""
-        people, seen = [], set()
+    def _speaker_ids(self, rows):
+        """窗口里最近说话的几位群友。他们的核心印象每轮都带。"""
+        speakers = []
         for row in reversed(rows):
             sender = row.get("sender_id")
-            if not sender or pro.is_bot(row, self.members.account) or sender in seen:
+            if not sender or pro.is_bot(row, self.members.account) or sender in speakers:
                 continue
-            seen.add(sender)
-            facts = public_memory(self.members.facts_for(room, sender))
-            if facts:
-                people.append({"name": row.get("speaker") or "群友", "memory": facts})
-            if len(seen) >= 4:
+            speakers.append(sender)
+            if len(speakers) >= 4:
                 break
-        return people
+        return speakers
 
     def _anchor(self, room, last):
         return Message("", room, sender_id=self.members.account, is_group=True,

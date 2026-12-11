@@ -15,7 +15,8 @@ import tempfile
 import threading
 import time
 
-from .config import ConfigStore, account_is_unbound, ensure_decision_config, initialize_configs, validate_name
+from .config import (ConfigStore, account_is_unbound, ensure_decision_config, ensure_memory_config,
+                     initialize_configs, validate_name)
 from .locking import InstanceLock
 from .panel_common import PanelError as PanelError, redact as redact, redact_full
 from .panel_http import PanelHandler as PanelHandler, PanelServer as PanelServer
@@ -98,6 +99,7 @@ class PanelController:
                     with target.open('x', encoding='utf-8') as output:
                         output.write((self.root / (stem + '.example.json')).read_text(encoding='utf-8-sig'))
         ensure_decision_config(self.workspace, self.root / 'decision_config.example.json')
+        ensure_memory_config(self.workspace, self.root / 'memory_config.example.json')
         self.store = ConfigStore(self.workspace / 'bot_config.json')
         self.plugin_sources = PluginSources(self.root / 'plugins', self.workspace)
         self.factory, self.scan, self.lock_factory = app_factory, scan, lock_factory
@@ -126,6 +128,7 @@ class PanelController:
                 for name, field, default in [('llm', 'llm_config_file', 'llm_config.json'),
                     ('tts', 'tts_config_file', 'tts_config.json'),
                     ('decision', 'decision_config_file', 'decision_config.json'),
+                    ('memory', 'memory_config_file', 'memory_config.json'),
                     ('members', 'members_config_file', 'members_config.json')]
                 if config.get(field, default) is not None}
 
@@ -317,12 +320,15 @@ class PanelController:
         raw_models = {}
         for name, path in paths.items():
             value = deepcopy(read_json(path))
-            if name in ('llm', 'tts', 'decision'):
+            if name in ('llm', 'tts', 'decision', 'memory'):
                 raw_models[name] = value
                 if name == 'decision':
                     from .decision import public_decision
                     result[name] = public_decision(value)
                     result[name]['api_key'] = value.get('api_key') or ''
+                elif name == 'memory':
+                    from .memory import public_memory_config
+                    result[name] = public_memory_config(value)
                 else:
                     result[name] = {key: value[key] for key in
                         ('provider', 'base_url', 'model', 'timeout_seconds', 'max_tokens', 'json_mode',
@@ -343,7 +349,6 @@ class PanelController:
                 result['groups'] = list(value.get('groups', {}))
                 result['group_names'] = value.get('group_names', {})
                 result['history_enabled'] = value.get('history_enabled', True)
-                result['daily_clear'] = value.get('daily_clear', True)
                 result.update(view_behavior(value))
         result['model_profiles'] = view_library(load_profiles(self.workspace / PROFILE_FILENAME), raw_models)
         result['room_voices'] = self._room_voices()
@@ -393,7 +398,7 @@ class PanelController:
                 config['text_send_delay'] = data['text_send_delay']
             library = None
             profiles_path = self.workspace / PROFILE_FILENAME
-            for name in ('llm', 'tts', 'decision'):
+            for name in ('llm', 'tts', 'decision', 'memory'):
                 request = data.get(name + '_profile')
                 incoming = data.get(name)
                 if request is None and incoming is None:
@@ -410,7 +415,7 @@ class PanelController:
                     changes[paths[name]] = active
             if library is not None:
                 changes[profiles_path] = library
-            if any(key in data for key in ('groups', 'group_names', 'history_enabled', 'daily_clear')):
+            if any(key in data for key in ('groups', 'group_names', 'history_enabled')):
                 if 'members' not in paths:
                     raise PanelError('请先在主配置设置 members_config_file')
                 members = read_json(paths['members'])
@@ -443,7 +448,7 @@ class PanelController:
                         else:
                             updated.pop(room, None)
                     members['group_names'] = updated
-                for key in ('history_enabled', 'daily_clear'):
+                for key in ('history_enabled',):
                     if key in data:
                         if type(data[key]) is not bool:
                             raise PanelError('记录开关必须为布尔值')
@@ -494,6 +499,21 @@ class PanelController:
                 store.close()
         self._allow_private_contacts(cleaned['contacts'])
         return self.configuration()
+
+    def import_character_card(self, data):
+        """把酒馆角色卡解析成一份人格，不写入配置。"""
+        import base64
+        from .character_card import parse_character_card
+        if not isinstance(data, dict):
+            raise PanelError('配置格式不正确')
+        content = data.get('content')
+        if not isinstance(content, str) or not content.strip():
+            raise PanelError('请选择角色卡文件')
+        try:
+            raw = base64.b64decode(content, validate=True)
+            return parse_character_card(raw, data.get('name') or '')
+        except (ValueError, PanelError) as error:
+            raise PanelError(str(error)) from None
 
     def _allow_private_contacts(self, contacts):
         """白名单非空时，把私聊联系人补进去，否则这些会话到不了插件。"""

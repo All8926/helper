@@ -250,7 +250,7 @@ class PluginTests(unittest.TestCase):
         self.assertEqual([item["content"][-5:] for item in turns], ["今晚吃什么", "这是回答。", "那明天吃啥"])
         self.assertIn("喜欢火锅", system)
         self.assertIn("search_history", tools)
-        self.assertIn("view_image", tools)
+        self.assertNotIn("view_image", tools)
         self.assertNotIn("web_search", tools)
         self.assertFalse(any("id=" in item["content"] for item in turns))
         self.assertEqual(self.store.recent_room_lines(ROOM, 60, 5)[-1]["text"], "要不吃烧烤")
@@ -372,20 +372,12 @@ class PluginTests(unittest.TestCase):
 
     def test_lookup_tools_read_this_room_only(self):
         self.start(unnamed=False)
-        self.store.replace_facts(ROOM, CAT, ("喜欢火锅",), 0)
         for sequence, (text, room) in enumerate((("周末去爬山", ROOM), ("100%_爬山", ROOM), ("别的群爬山", daily.OTHER_ROOM),
                                                   ("今天吃面", ROOM)), start=1):
             self.store.record(self.message(text, room=room, sequence=sequence))
-        with self.store._connection() as db:
-            db.execute("INSERT INTO room_digests(account,room,local_day,summary) VALUES(?,?,?,?)",
-                       (ROBOT, ROOM, "2026-10-09", "大家约了  周末爬山"))
         tools = {tool.name: tool for tool in chat_tools(self.ctx.llm, self.store, ROOM, speakers={"小猫": CAT})}
-        self.assertEqual(json.loads(tools["lookup_memory"].run({"name": "小猫"})), ["喜欢火锅"])
-        self.assertEqual(json.loads(tools["lookup_memory"].run({"name": "测试成员"})), ["喜欢火锅"])
-        self.assertIn("没有关于", tools["lookup_memory"].run({"name": "别人"}))
-        self.assertIn("群里没有", tools["lookup_memory"].run({"name": "路人甲"}))
-        self.assertEqual(json.loads(tools["lookup_diary"].run({"days": 99})),
-                         [{"date": "2026-10-09", "summary": "大家约了 周末爬山"}])
+        self.assertNotIn("lookup_memory", tools)
+        self.assertNotIn("lookup_diary", tools)
         found = tools["search_history"].run({"keyword": "爬山", "days": 3})
         self.assertEqual([line.split("：", 1)[1] for line in found.splitlines()], ["周末去爬山", "100%_爬山"])
         self.assertEqual(tools["search_history"].run({"keyword": "%_"}).split("：", 1)[1], "100%_爬山")
@@ -441,47 +433,63 @@ class PluginTests(unittest.TestCase):
         return message
 
     def _look(self):
-        """记下上下文里的图片编号。模型自己决定看时，测试替它看最后一张。"""
-        import re
-        self.offered, self.looked, self.systems, self.payloads = [], [], [], []
+        """记下请求里附上的图片。路径和编号不应出现在正文里。"""
+        self.looked, self.systems, self.payloads = [], [], []
+
+        def urls(user):
+            found = []
+            if not isinstance(user, list):
+                return found
+            for item in user:
+                content = item.get("content")
+                if not isinstance(content, list):
+                    continue
+                for part in content:
+                    if isinstance(part, dict) and part.get("type") == "image_url":
+                        found.append(part["image_url"]["url"])
+            return found
 
         def chat(system, user, tools=(), image=None, **_kwargs):
+            self.payloads.append(user)
+            self.systems.append(system)
+            self.tools = {tool.name: tool for tool in tools}
+            self.looked.extend(urls(user))
             if image is not None:
                 self.looked.append(image)
-                return "一张纯色图片"
-            found = {tool.name: tool for tool in tools}
-            self.payloads.append(user)
-            ids = re.findall(r"([0-9a-f]{8})（", system.split("可查看图片", 1)[-1] if "可查看图片" in system else "")
-            self.offered.append(ids)
-            self.systems.append(system)
-            self.tools = found
-            if "view_image" in found and ids:
-                return found["view_image"].run({"id": ids[-1], "question": "这是什么"})
             return "看到了。"
 
         self.ctx._llm.chat.side_effect = chat
 
-    def test_image_lines_carry_ids_and_paths_are_rejected(self):
+    def _flat(self, payload):
+        lines = []
+        for item in payload:
+            content = item["content"]
+            if isinstance(content, list):
+                lines.extend(part.get("text", "") for part in content if isinstance(part, dict))
+            else:
+                lines.append(content)
+        return "\n".join(lines)
+
+    def test_image_lines_are_attached_without_paths(self):
         self.start(unnamed=False)
         self._look()
         red, blue = self._png("red.png", "red"), self._png("blue.png", "blue")
         self._picture(blue, sender=OTHER, identifier="81", sequence=1)
         self.at("看别人的图", 2)
-        self.assertTrue(self.offered[-1])
-        self.assertNotIn(self.offered[-1][-1], "\n".join(item["content"] for item in self.payloads[-1]))
-        self.assertNotIn("附带了一张图片", self.systems[-1])
+        self.assertIn(vision_data_url(blue), self.looked)
+        self.assertNotIn(str(blue), self._flat(self.payloads[-1]))
         self._picture(red, status="failed", identifier="82", sequence=3)
         self.at("失败的图", 4)
-        joined = "\n".join(item["content"] for item in self.payloads[-1])
-        self.assertNotIn("发来一张图片", joined)
+        joined = self._flat(self.payloads[-1])
+        self.assertNotIn(vision_data_url(red), self.looked)
         self.assertNotIn("id=", joined)
+        self.assertNotIn(str(red), joined)
         self._picture(red, identifier="83", sequence=5)
         self.at("这是什么", 6)
         self.assertIn(vision_data_url(red), self.looked)
-        self.assertEqual(self.tools["view_image"].run({"id": r"C:\secret.png"}), "没有这张图片")
-        self.assertEqual(self.tools["view_image"].run({"id": "404"}), "没有这张图片")
+        self.assertNotIn("view_image", self.tools)
 
-    def test_quoted_image_uses_its_id_and_a_missing_quote_adds_none(self):
+    def test_quoted_image_is_attached_and_a_missing_quote_adds_none(self):
         self.start(unnamed=False)
         self._look()
         red, blue = self._png("red.png", "red"), self._png("blue.png", "blue")
@@ -493,15 +501,14 @@ class PluginTests(unittest.TestCase):
                                                  "available": True, "truncated": False}})
         self.store.record(quiet)
         self.plugin.on_message(quiet, self.ctx)
-        self.assertEqual(self.offered, [])
+        self.assertEqual(self.looked, [])
         asked = Message("看看", ROOM, sender_id=CAT, is_group=True, session_id="test", sequence=10, type=49,
                         data={"app_type": 57, "is_at_self": True, "at_members": (ROBOT,), "quoted_message_id": "81",
                               "quoted_message": {"author": "别人", "kind": "image", "text": "[图片]",
                                                  "available": True, "truncated": False}})
         self.store.record(asked)
         self.plugin.on_message(asked, self.ctx)
-        self.assertNotIn("引用了一张图片", self.payloads[-1][-1]["content"])
-        self.assertNotIn(self.offered[-1][-1], self.payloads[-1][-1]["content"])
+        self.assertNotIn("引用了一张图片", self._flat(self.payloads[-1]))
         self.assertIn(vision_data_url(blue), self.looked)
         missing = Message("再看", ROOM, sender_id=CAT, is_group=True, session_id="test", sequence=11, type=49,
                           data={"app_type": 57, "is_at_self": True, "at_members": (ROBOT,), "quoted_message_id": "404",
@@ -509,7 +516,7 @@ class PluginTests(unittest.TestCase):
                                                    "available": True, "truncated": False}})
         self.store.record(missing)
         self.plugin.on_message(missing, self.ctx)
-        self.assertNotIn("404", self.offered[-1])
+        self.assertNotIn("404", self._flat(self.payloads[-1]))
 
     def test_quoted_image_waits_until_the_download_is_ready(self):
         from wxbot_framework.image_receiver import _track_download

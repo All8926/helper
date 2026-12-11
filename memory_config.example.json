@@ -1,0 +1,13 @@
+{
+  "base_url": "",
+  "api_key": "",
+  "model": "",
+  "timeout_seconds": 60,
+  "max_tokens": 2000,
+  "embedding": {
+    "base_url": "",
+    "api_key": "",
+    "model": "",
+    "timeout_seconds": 8
+  }
+}

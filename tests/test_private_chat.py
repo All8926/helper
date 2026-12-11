@@ -61,14 +61,14 @@ class PrivateStoreTests(PrivateFixture, unittest.TestCase):
         self.assertEqual(reply[-1]["speaker"], "机器人")
         self.now += timedelta(days=1)
         self.store.rollover()
-        rooms = [room for room, _, _ in self.store.pending_digests()]
-        self.assertIn(ROOM, rooms)
-        self.assertNotIn(FRIEND, rooms)
+        self.assertEqual(self.store.pending_digests(), ())
+        self.assertEqual([(row["speaker"], row["text"]) for row in self.store.search_room_lines(FRIEND, "你好", 7)],
+                         [("朋友", "你好")])
 
     def test_shared_personality_changes_generation_and_rejects_non_contacts(self):
         self.assertEqual(self.store.private_context_window(), (12, 40))
         self.store.apply_personalities([
-            {"name": name, "layers": {"声口": "短。"}, "previous": name}
+            {"name": name, "prompt": "短。", "previous": name}
             for name in ("嘴臭", "卑微", "夸夸")
         ])
         first = self.store.private_personality(FRIEND)
@@ -82,8 +82,8 @@ class PrivateStoreTests(PrivateFixture, unittest.TestCase):
         self.assertEqual(self.store.private_personality(FRIEND).generation, chosen.generation)
         self.assertEqual(again["names"], {})
         self.store.apply_personalities([
-            {"name": "卑微", "layers": {"声口": "让。"}, "previous": "卑微"},
-            {"name": "夸夸", "layers": {"声口": "夸。"}, "previous": "夸夸"},
+            {"name": "卑微", "prompt": "让。", "previous": "卑微"},
+            {"name": "夸夸", "prompt": "夸。", "previous": "夸夸"},
         ])
         reset = self.store.private_personality(FRIEND)
         self.assertEqual(reset.name, "默认")
@@ -123,8 +123,8 @@ class PrivateStoreTests(PrivateFixture, unittest.TestCase):
     def test_private_personality_fills_its_voice_unless_the_voice_was_changed(self):
         self.store.apply_voice_library([{"name": "瑶音", "voice_id": "a" * 32}])
         self.store.apply_personalities([
-            {"name": "瑶", "layers": {"声口": "软。"}, "voice": "瑶音", "previous": "瑶"},
-            {"name": "嘴臭", "layers": {"声口": "短。"}, "previous": "嘴臭"},
+            {"name": "瑶", "prompt": "软。", "voice": "瑶音", "previous": "瑶"},
+            {"name": "嘴臭", "prompt": "短。", "previous": "嘴臭"},
         ])
         saved = self.store.apply_private_chat({
             "contacts": [FRIEND], "context_hours": 12, "context_limit": 40,
@@ -191,7 +191,7 @@ class PrivatePluginTests(PrivateFixture, unittest.TestCase):
         self.plugin.on_message(heard, self.ctx)
         self.assertEqual(self.ctx.reply.call_args.args[:2], (heard, "收到，这是私聊回答"))
         tools = [tool.name for tool in self.llm.chat.call_args.args[2]]
-        self.assertEqual(tools, ["view_image", "search_history"])
+        self.assertEqual(tools, ["search_history"])
         system, turns = self.llm.chat.call_args.args[:2]
         self.assertNotIn("近期群日记", system)
         self.assertNotIn("已知信息", system)

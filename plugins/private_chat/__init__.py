@@ -1,19 +1,18 @@
 """名单里的联系人发来私聊文字时，按这个人自己的人格回复。语音、音色和深度思考也按人分开。"""
 import threading
 import time
-from dataclasses import replace
-from datetime import datetime
 
 from wxbot_framework.chat_tools import private_chat_tools
 from wxbot_framework.decision import Decider
 from wxbot_framework.dialogue import (SING_CRITERIA, SING_QUESTION, VOICE_CRITERIA, VOICE_QUESTION,
-                                      Dialogue, quote_hint, quoted_image_token, sing_state, singable, voice_state)
+                                      Dialogue, quote_hint, sing_state, singable, voice_state)
 from wxbot_framework.image_receiver import image_download_pending
 from wxbot_framework.llm import LLMError
-from wxbot_framework.members import BEIJING, SnapshotExpired
+from wxbot_framework.members import SnapshotExpired
+from wxbot_framework.memory import QUERY_CHARS, attach_memory_worker, background_text, release_memory_worker
 from wxbot_framework.personality import personality_text
 from wxbot_framework.quoted import reference
-from wxbot_framework.room_behavior import is_slash_command
+from wxbot_framework.room_behavior import is_slash_command, persona_world
 from wxbot_framework.tts import TTSError
 from wxbot_framework.vision import catalog
 
@@ -26,9 +25,12 @@ class Plugin:
         if not self.members.history_enabled:
             raise ValueError("私聊对话需要 history_enabled: true")
         ctx.llm  # 启动时核对配置，不请求接口。
+        self.memory = attach_memory_worker(self.members, getattr(ctx, "memory_config_path", None), ctx.logger)
+        self.members.watch_private_personality(self._maybe_greet)
 
     def on_unload(self, ctx):
         self._closed = True
+        release_memory_worker(self.members)
 
     def on_message(self, message, ctx):
         if message.type == 3:
@@ -118,11 +120,16 @@ class Plugin:
     def reply_to_friend(self, message, ctx, snapshot, personality, delivery_guard):
         """上下文已准备好，按这个人的语音设置发送回复。"""
         tools = private_chat_tools(ctx.llm, self.members, message.chat_id)
-        snapshot = self._with_quoted_image(message, snapshot)
+        texts = [row.get("text") or "" for row in snapshot.messages if row.get("text")]
+        if snapshot.current:
+            texts.append(snapshot.current)
         reply = Dialogue(ctx.llm_for(message, personality=personality)).reply(
-            snapshot, diary=(), memory=(), tools=tools,
+            snapshot, background=background_text(
+                self.members, message.chat_id, [message.sender_id], "\n".join(texts)[-QUERY_CHARS:],
+                getattr(self.memory, "config_path", None)), tools=tools,
             system=self.members.global_prompt, limit=self.members.reply_limit,
-            quote=quote_hint(message), quoted_image=quoted_image_token(message, self.images))
+            quote=quote_hint(message), quoted_image=self._quoted_path(message),
+            world=persona_world(self.members.personalities, personality.name, texts[-3:]))
         reply = personality_text(reply, personality.name)
         ctx.logger.info("对话正文 | 私聊=%s | %s", message.chat_id, reply)
         self._send(message, ctx, snapshot, reply, delivery_guard)
@@ -130,6 +137,9 @@ class Plugin:
             self.members.record_bot_reply(message, reply)
         except Exception:
             ctx.logger.warning("私聊回复已发出，但没有写入流水")
+        worker = getattr(self, "memory", None)
+        if worker is not None:
+            worker.schedule(message.chat_id)
         return reply
 
     def _send(self, message, ctx, snapshot, reply, delivery_guard):
@@ -190,16 +200,26 @@ class Plugin:
             ctx.logger.warning("私聊语音没有发出，改回文字：%s", error)
             return False
 
-    def _with_quoted_image(self, message, snapshot):
-        """引用图若还没写进流水，仍补进这次上下文。"""
+    def _quoted_path(self, message):
+        """引用图还在本机时返回路径。路径只给程序读文件。"""
         quoted = reference(message)
         native = message.data.get("quoted_message_id") if quoted is not None and quoted.kind == "image" else ""
-        token = self.images.token_for(native) if native else ""
-        if not token or any(row.get("media_ref") == token for row in snapshot.messages):
-            return snapshot
-        extra = {"kind": "image", "media_ref": token, "text": "", "speaker": quoted.author or "对方",
-                 "received_at": datetime.now(BEIJING).isoformat(), "bot_generated": 0}
-        return replace(snapshot, messages=snapshot.messages + (extra,))
+        return self.images.by_id(native) if native else ""
+
+    def _maybe_greet(self, wxid, name):
+        """切到带开场白的人格，且这个私聊还没有机器人消息时，发一次并写入记录。"""
+        if self._closed or name == "默认" or wxid not in self.members.private_contacts:
+            return
+        item = next((row for row in self.members.personalities
+                     if row.get("name") == name and row.get("enabled", True)), None)
+        greeting = (item or {}).get("greeting", "").strip()
+        if not greeting or self.members.has_bot_message(wxid):
+            return
+        self.ctx.send_text(wxid, greeting)
+        try:
+            self.members.note_bot_text(wxid, greeting)
+        except Exception:
+            self.ctx.logger.warning("开场白已发出，但没有写入流水")
 
     def _remember_image(self, message):
         """下载完成后记下这张私聊图片。图片本身不触发回复。"""

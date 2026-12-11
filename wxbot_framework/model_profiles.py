@@ -7,14 +7,16 @@ from pathlib import Path
 
 FILENAME = "model_profiles.json"
 MAX_PROFILES = 12
-KINDS = ("llm", "tts", "decision")
-SYNTHETIC = {"llm": "current-llm", "tts": "current-tts", "decision": "current-decision"}
+KINDS = ("llm", "tts", "decision", "memory")
+SYNTHETIC = {"llm": "current-llm", "tts": "current-tts", "decision": "current-decision",
+             "memory": "current-memory"}
 FIELDS = {
     "llm": ("base_url", "model", "timeout_seconds", "max_tokens", "json_mode",
             "token_limit_parameter", "extra_body", "web_search", "vision"),
     "tts": ("provider", "base_url", "model", "timeout_seconds", "default_voice", "max_chars_per_clip",
             "sing_instructions"),
     "decision": ("enabled", "base_url", "model", "timeout_seconds", "fallback"),
+    "memory": ("base_url", "model", "timeout_seconds", "max_tokens", "embedding"),
 }
 
 
@@ -149,6 +151,11 @@ def _public(kind, item):
     if kind == "llm":
         for name, (_, _, public) in _blocks().items():
             view[name] = public(item.get(name))
+    if kind == "memory":
+        from .memory import public_memory_config
+        shown = public_memory_config(item)
+        shown.update(id=item["id"], name=item["name"])
+        return shown
     return view
 
 
@@ -170,7 +177,7 @@ def _merge(kind, base, incoming):
     if not incoming:
         return doc
     for key in FIELDS[kind]:
-        if key in incoming and key not in ("web_search", "vision", "decision"):
+        if key in incoming and key not in ("web_search", "vision", "decision", "embedding"):
             doc[key] = incoming[key]
     key = incoming.get("api_key", "")
     if not isinstance(key, str) or len(key) > 1024 or any(ord(char) < 32 for char in key):
@@ -190,6 +197,9 @@ def _merge(kind, base, incoming):
             doc[name] = _merge_block(name, normalize, fields, base.get(name),
                                      incoming.get(name) if name in incoming else None,
                                      incoming.get(f"clear_{name}_api_key") is True)
+    if kind == "memory":
+        doc["embedding"] = _merge_embedding(base.get("embedding"), incoming.get("embedding"),
+                                            incoming.get("clear_embedding_api_key") is True)
     return doc
 
 
@@ -266,11 +276,47 @@ def _lift_embedded_decisions(library):
     library["active"]["decision"] = chosen if chosen in ids else ids[0]
 
 
+def _merge_embedding(previous, incoming, clear):
+    """空的嵌入密钥表示保留原来的。清除开关单独生效。"""
+    from .memory import _embedding_block
+    try:
+        stored = _embedding_block(previous if isinstance(previous, dict) else None)
+    except ValueError as error:
+        raise ProfileError(str(error)) from error
+    if incoming is None and not clear:
+        return stored
+    if incoming is not None and not isinstance(incoming, dict):
+        raise ProfileError("embedding 应为 JSON 对象")
+    draft = dict(stored)
+    if isinstance(incoming, dict):
+        for key in ("base_url", "model", "timeout_seconds"):
+            if key in incoming:
+                draft[key] = incoming[key]
+        key = incoming.get("api_key", "")
+        if not isinstance(key, str) or len(key) > 1024 or any(ord(char) < 32 for char in key):
+            raise ProfileError("embedding 密钥格式不正确")
+        if key.strip():
+            draft["api_key"] = key.strip()
+    if clear:
+        draft["api_key"] = ""
+    try:
+        return _embedding_block(draft)
+    except ValueError as error:
+        raise ProfileError(str(error)) from error
+
+
 def _validate(kind, doc):
     if kind == "decision":
         from .decision import normalize_decision
         try:
             normalize_decision(doc)
+        except ValueError as error:
+            raise ProfileError(str(error)) from error
+        return
+    if kind == "memory":
+        from .memory import normalize_memory
+        try:
+            normalize_memory(doc)
         except ValueError as error:
             raise ProfileError(str(error)) from error
         return

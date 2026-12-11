@@ -483,10 +483,18 @@ function syncRoomBehavior() {
   if (!personalityDirty) {
     personalityItems = (config?.personalities || []).map(item => ({
       name: item.name,
-      layers: emptyLayers(item.layers),
+      prompt: item.prompt || '',
+      greeting: item.greeting || '',
+      world_book: (item.world_book || []).map(entry => ({
+        keys: Array.isArray(entry.keys) ? entry.keys.join('，') : (entry.keys || ''),
+        content: entry.content || '',
+        constant: entry.constant === true,
+        enabled: entry.enabled !== false
+      })),
       voice: item.voice || '',
       enabled: item.enabled !== false,
-      previous: item.name
+      previous: item.name,
+      open: false
     }));
     $('#global-prompt').value = config?.global_prompt || '';
     $('#reply-limit').value = Number.isInteger(config?.reply_limit) ? config.reply_limit : 600;
@@ -637,25 +645,6 @@ function paintVoiceLibrary() {
     `<div class="voice-row" data-index="${index}"><label>名称<input data-voice-name value="${escape(item.name)}" maxlength="16" autocomplete="off" spellcheck="false"></label><label>音色 ID<input data-voice-id value="${escape(item.voice_id)}" spellcheck="false" autocomplete="off" placeholder="音色 ID"></label><div class="voice-tail"><label class="inline library-switch"><input type="checkbox" data-voice-enabled ${item.enabled !== false ? 'checked' : ''}>启用</label><button type="button" class="text-button" data-voice-remove>删除</button></div></div>`).join('')
     : '<p class="section-description">还没有音色。添加名称和音色 ID 后，群里就可以用 /切换音色 名称。</p>';
 }
-const personalityLayers = ['身份', '处境', '声口', '性情', '欲求与底线', '关系', '矛盾', '盲区'];
-const personalityHints = {
-  身份: '名字、来历，以及不能改口的几件事',
-  处境: '现在过的日子，开口时默认在意什么',
-  声口: '句子长短、节奏、口头禅，以及几句样例',
-  性情: '被开玩笑、被夸、被依赖、被命令时怎么反应',
-  '欲求与底线': '想守住什么，什么忙不帮',
-  关系: '怎么对待愿意跟他说话的人',
-  矛盾: '嘴上说的和实际上在乎的不一致',
-  盲区: '不知道、看错，或故意不提的事'
-};
-function emptyLayers(source) {
-  const layers = {};
-  for (const name of personalityLayers) layers[name] = source?.[name] || '';
-  return layers;
-}
-function personalityLayer(item) {
-  return personalityLayers.includes(item.activeLayer) ? item.activeLayer : personalityLayers[0];
-}
 function personalityVoiceChoices() {
   const items = voiceLibraryDirty ? voiceLibraryItems : voiceLibraryEntries();
   return items.filter(item => item.name && item.name.trim() && item.voice_id);
@@ -673,20 +662,12 @@ function applyPersonalityVoice(voiceIdInput, librarySelect, name) {
   voiceIdInput.value = entry.voice_id;
   syncVoiceLibrarySelect(librarySelect, entry.voice_id);
 }
+function bookRows(item) {
+  return (item.world_book || []).map((entry, bookIndex) =>
+    `<div class="world-entry" data-book="${bookIndex}"><label>关键词<input data-book-keys value="${escape(entry.keys || '')}" placeholder="用逗号分开" spellcheck="false" autocomplete="off"></label><label>正文<textarea data-book-content rows="3" spellcheck="false">${escape(entry.content || '')}</textarea></label><div class="world-entry-actions"><label class="inline library-switch"><input type="checkbox" data-book-constant ${entry.constant ? 'checked' : ''}>常驻</label><label class="inline library-switch"><input type="checkbox" data-book-enabled ${entry.enabled !== false ? 'checked' : ''}>启用</label><button type="button" class="text-button" data-book-remove>删除</button></div></div>`).join('');
+}
 function paintPersonalities() {
   $('#personality-list').innerHTML = personalityItems.length ? personalityItems.map((item, index) => {
-    const layers = emptyLayers(item.layers);
-    const active = personalityLayer(item);
-    item.activeLayer = active;
-    const tabs = personalityLayers.map((name, layerIndex) => {
-      const selected = name === active;
-      const filled = layers[name].trim() ? ' is-filled' : '';
-      return `<button type="button" class="personality-tab${filled}" role="tab" id="personality-${index}-tab-${layerIndex}" aria-selected="${selected}" aria-controls="personality-${index}-panel-${layerIndex}" tabindex="${selected ? 0 : -1}" data-personality-tab="${escape(name)}">${escape(name)}</button>`;
-    }).join('');
-    const panels = personalityLayers.map((name, layerIndex) => {
-      const selected = name === active;
-      return `<div class="personality-panel${selected ? '' : ' hidden'}" role="tabpanel" id="personality-${index}-panel-${layerIndex}" aria-labelledby="personality-${index}-tab-${layerIndex}" data-personality-panel="${escape(name)}"><textarea data-personality-layer="${escape(name)}" rows="12" spellcheck="false" placeholder="${escape(personalityHints[name])}">${escape(layers[name])}</textarea></div>`;
-    }).join('');
     const open = item.open === true;
     const voices = personalityVoiceChoices();
     const voiceNames = voices.map(entry => entry.name.trim());
@@ -698,22 +679,8 @@ function paintPersonalities() {
     }));
     if (voice && !voiceNames.includes(voice)) voiceOptions.push(`<option value="${escape(voice)}" selected>${escape(voice)}</option>`);
     const enabled = item.enabled !== false;
-    return `<div class="personality-card${open ? ' is-open' : ''}" data-index="${index}"><div class="personality-card-head"><label>名称<input data-personality-name value="${escape(item.name)}" maxlength="16" autocomplete="off" spellcheck="false" placeholder="未命名"></label><label class="inline library-switch"><input type="checkbox" data-personality-enabled ${enabled ? 'checked' : ''}>启用</label><button type="button" class="text-button" data-personality-toggle aria-expanded="${open}">${open ? '收起' : '展开'}</button><button type="button" class="text-button" data-personality-remove>删除</button></div><div class="personality-body${open ? '' : ' hidden'}"><label class="personality-voice">音色<select data-personality-voice>${voiceOptions.join('')}</select></label><div class="editor-tabs personality-tabs" role="tablist" aria-label="人格层面">${tabs}</div>${panels}</div></div>`;
-  }).join('') : '<p class="section-description">还没有人格。添加后按层面填写，空着的层不会发给模型。</p>';
-}
-function selectPersonalityTab(tab) {
-  const card = tab.closest('[data-index]');
-  const item = personalityItems[Number(card.dataset.index)];
-  const name = tab.dataset.personalityTab;
-  item.activeLayer = name;
-  for (const button of card.querySelectorAll('[data-personality-tab]')) {
-    const selected = button === tab;
-    button.setAttribute('aria-selected', String(selected));
-    button.tabIndex = selected ? 0 : -1;
-  }
-  for (const panel of card.querySelectorAll('[data-personality-panel]')) {
-    panel.classList.toggle('hidden', panel.dataset.personalityPanel !== name);
-  }
+    return `<div class="personality-card${open ? ' is-open' : ''}" data-index="${index}"><div class="personality-card-head"><label>名称<input data-personality-name value="${escape(item.name)}" maxlength="16" autocomplete="off" spellcheck="false" placeholder="未命名"></label><label class="inline library-switch"><input type="checkbox" data-personality-enabled ${enabled ? 'checked' : ''}>启用</label><button type="button" class="text-button" data-personality-toggle aria-expanded="${open}">${open ? '收起' : '展开'}</button><button type="button" class="text-button" data-personality-remove>删除</button></div><div class="personality-body${open ? '' : ' hidden'}"><label class="personality-voice">音色<select data-personality-voice>${voiceOptions.join('')}</select></label><label>人设正文<textarea data-personality-prompt rows="10" spellcheck="false" placeholder="这个人是谁、怎么说话、不做什么">${escape(item.prompt || '')}</textarea></label><label>开场白<textarea data-personality-greeting rows="3" spellcheck="false" placeholder="只在私聊第一次切换到这份人格、且还没有机器人消息时发送">${escape(item.greeting || '')}</textarea></label><div class="section-heading"><h3>世界书</h3><button type="button" class="secondary small" data-book-add>添加条目</button></div>${bookRows(item) || '<p class="section-description">没有条目。常驻条目每次都带上，其余条目在当前这句话或最近两轮里出现关键词时带上。</p>'}</div></div>`;
+  }).join('') : '<p class="section-description">还没有人格。可以手写一段人设，或从酒馆角色卡导入。</p>';
 }
 function syncMemberToggle() {
   const button = $('#behavior-members-toggle');
@@ -854,10 +821,50 @@ $('#behavior-form').onsubmit = event => {
 $('#global-prompt').oninput = () => { personalityDirty = true; };
 $('#reply-limit').oninput = () => { personalityDirty = true; };
 $('#personality-add').onclick = () => {
-  personalityItems.push({name: '', layers: emptyLayers(), voice: '', enabled: true, previous: '', activeLayer: personalityLayers[0], open: true});
+  personalityItems.push({name: '', prompt: '', greeting: '', world_book: [], voice: '', enabled: true, previous: '', open: true});
   personalityDirty = true;
   paintPersonalities();
 };
+$('#personality-import').onclick = () => $('#personality-file').click();
+$('#personality-file').onchange = () => {
+  const file = $('#personality-file').files && $('#personality-file').files[0];
+  $('#personality-file').value = '';
+  if (!file) return;
+  action(async () => {
+    const content = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const text = String(reader.result || '');
+        const comma = text.indexOf(',');
+        resolve(comma >= 0 ? text.slice(comma + 1) : '');
+      };
+      reader.onerror = () => reject(new Error('角色卡读取失败'));
+      reader.readAsDataURL(file);
+    });
+    const card = await api('character-card', {name: file.name, content});
+    personalityItems.push({
+      name: card.name || '',
+      prompt: card.prompt || '',
+      greeting: card.greeting || '',
+      world_book: (card.world_book || []).map(entry => ({
+        keys: Array.isArray(entry.keys) ? entry.keys.join('，') : '',
+        content: entry.content || '',
+        constant: entry.constant === true,
+        enabled: entry.enabled !== false
+      })),
+      voice: '',
+      enabled: true,
+      previous: '',
+      open: true
+    });
+    personalityDirty = true;
+    paintPersonalities();
+    toast('角色卡已填入，保存后生效');
+  });
+};
+function bookKeys(value) {
+  return String(value || '').split(/[,，]/).map(item => item.trim()).filter(Boolean);
+}
 $('#personality-list').oninput = event => {
   const card = event.target.closest('[data-index]');
   if (!card) return;
@@ -865,13 +872,15 @@ $('#personality-list').oninput = event => {
   if (event.target.matches('[data-personality-name]')) item.name = event.target.value;
   if (event.target.matches('[data-personality-enabled]')) item.enabled = event.target.checked;
   if (event.target.matches('[data-personality-voice]')) item.voice = event.target.value;
-  if (event.target.matches('[data-personality-layer]')) {
-    const name = event.target.dataset.personalityLayer;
-    item.layers = emptyLayers(item.layers);
-    item.layers[name] = event.target.value;
-    for (const button of card.querySelectorAll('[data-personality-tab]')) {
-      if (button.dataset.personalityTab === name) button.classList.toggle('is-filled', event.target.value.trim().length > 0);
-    }
+  if (event.target.matches('[data-personality-prompt]')) item.prompt = event.target.value;
+  if (event.target.matches('[data-personality-greeting]')) item.greeting = event.target.value;
+  const row = event.target.closest('[data-book]');
+  if (row) {
+    const entry = item.world_book[Number(row.dataset.book)];
+    if (event.target.matches('[data-book-keys]')) entry.keys = event.target.value;
+    if (event.target.matches('[data-book-content]')) entry.content = event.target.value;
+    if (event.target.matches('[data-book-constant]')) entry.constant = event.target.checked;
+    if (event.target.matches('[data-book-enabled]')) entry.enabled = event.target.checked;
   }
   personalityDirty = true;
 };
@@ -894,19 +903,23 @@ $('#personality-list').onclick = event => {
     toggle.setAttribute('aria-expanded', String(item.open));
     return;
   }
-  const tab = event.target.closest('[data-personality-tab]');
-  if (tab) selectPersonalityTab(tab);
-};
-$('#personality-list').onkeydown = event => {
-  const tab = event.target.closest('[data-personality-tab]');
-  if (!tab || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-  event.preventDefault();
-  const tabs = [...tab.parentElement.querySelectorAll('[data-personality-tab]')];
-  const index = tabs.indexOf(tab);
-  const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : event.key === 'ArrowLeft' ? index - 1 : index + 1;
-  const target = tabs[(next + tabs.length) % tabs.length];
-  selectPersonalityTab(target);
-  target.focus();
+  const card = event.target.closest('[data-index]');
+  if (!card) return;
+  const item = personalityItems[Number(card.dataset.index)];
+  if (event.target.closest('[data-book-add]')) {
+    item.world_book = item.world_book || [];
+    item.world_book.push({keys: '', content: '', constant: false, enabled: true});
+    item.open = true;
+    personalityDirty = true;
+    paintPersonalities();
+    return;
+  }
+  const bookRemove = event.target.closest('[data-book-remove]');
+  if (bookRemove) {
+    item.world_book.splice(Number(bookRemove.closest('[data-book]').dataset.book), 1);
+    personalityDirty = true;
+    paintPersonalities();
+  }
 };
 $('#personality-form').onsubmit = event => {
   event.preventDefault();
@@ -914,7 +927,20 @@ $('#personality-form').onsubmit = event => {
     const typedLimit = $('#reply-limit').value.trim();
     const replyLimit = typedLimit === '' ? 600 : contextNumber(typedLimit, null);
     if (!Number.isInteger(replyLimit) || replyLimit < 1 || replyLimit > 8000) throw new Error('回复字数上限应为 1–8000 的整数');
-    config = await api('room-behavior', {global_prompt: $('#global-prompt').value, reply_limit: replyLimit, personalities: personalityItems.map(item => ({name: item.name.trim(), layers: emptyLayers(item.layers), voice: (item.voice || '').trim(), enabled: item.enabled !== false, previous: item.previous || ''}))});
+    config = await api('room-behavior', {global_prompt: $('#global-prompt').value, reply_limit: replyLimit, personalities: personalityItems.map(item => ({
+      name: item.name.trim(),
+      prompt: item.prompt || '',
+      greeting: item.greeting || '',
+      world_book: (item.world_book || []).map(entry => ({
+        keys: bookKeys(entry.keys),
+        content: entry.content || '',
+        constant: entry.constant === true,
+        enabled: entry.enabled !== false
+      })),
+      voice: (item.voice || '').trim(),
+      enabled: item.enabled !== false,
+      previous: item.previous || ''
+    }))});
     personalityDirty = false;
     syncRoomBehavior();
     toast('人格提示词已生效');
@@ -1084,7 +1110,7 @@ $('#reset-plugin-source').onclick=()=>{$('#plugin-reset-confirm').classList.remo
 $('#cancel-plugin-reset').onclick=()=>{$('#plugin-reset-confirm').classList.add('hidden');$('#reset-plugin-source').focus();};
 $('#confirm-plugin-reset').onclick=()=>action(()=>submitPluginSource(true));
 $('#plugin-form').onsubmit=event=>{event.preventDefault();if(!$('#save-plugin-source').disabled)action(()=>submitPluginSource());};
-$('#groups-form').onsubmit=e=>{e.preventDefault();const groups=lines(e.target.elements.groups.value);const data={groups,history_enabled:e.target.elements.history_enabled.checked,daily_clear:e.target.elements.daily_clear.checked};if(config&&Object.hasOwn(config,'group_names'))data.group_names=Object.fromEntries(groups.map(room=>[room,groupNameDraft.get(room)||'']));action(()=>save(data));};
+$('#groups-form').onsubmit=e=>{e.preventDefault();const groups=lines(e.target.elements.groups.value);const data={groups,history_enabled:e.target.elements.history_enabled.checked};if(config&&Object.hasOwn(config,'group_names'))data.group_names=Object.fromEntries(groups.map(room=>[room,groupNameDraft.get(room)||'']));action(()=>save(data));};
 $('#private-hours').oninput=()=>{privateDirty=true;};
 $('#private-limit').oninput=()=>{privateDirty=true;};
 $('#private-fields').oninput=event=>{
@@ -1171,13 +1197,13 @@ $('#private-chat-form').onsubmit=event=>{
   });
 };
 $('#scope-form').onsubmit=e=>{e.preventDefault();action(()=>save({chat_allowlist:lines(e.target.elements.chat_allowlist.value)}));};
-const profileKinds = ['llm', 'tts', 'decision'];
-let profileSelection = {llm:'', tts:'', decision:''}, pendingProfile = null;
+const profileKinds = ['llm', 'tts', 'decision', 'memory'];
+let profileSelection = {llm:'', tts:'', decision:'', memory:''}, pendingProfile = null;
 function profileList(name) {
   const saved = config?.model_profiles?.[name];
   if (saved?.length) return saved;
   const current = config?.[name] || {};
-  const synthetic = {llm:'current-llm', tts:'current-tts', decision:'current-decision'};
+  const synthetic = {llm:'current-llm', tts:'current-tts', decision:'current-decision', memory:'current-memory'};
   return [{id: synthetic[name], name: '当前配置', ...current}];
 }
 function renderModelProfiles() {
@@ -1225,6 +1251,15 @@ function showModelProfile(name) {
     form.elements.fallback_speak.value = fallback.speak ?? 0.3;
     form.elements.fallback_voice.value = fallback.voice ?? 0.3;
   }
+  if (name === 'memory') {
+    const embedding = chosen.embedding || {};
+    form.elements.embedding_base_url.value = embedding.base_url || '';
+    form.elements.embedding_model.value = embedding.model || '';
+    form.elements.embedding_timeout_seconds.value = embedding.timeout_seconds ?? 8;
+    form.elements.embedding_api_key.value = '';
+    form.elements.clear_embedding_api_key.checked = false;
+    $('.embedding-key-state', form).textContent = embedding.api_key_configured ? '已配置' : '尚未配置';
+  }
   if (name === 'tts') form.elements.sing_instructions.value = chosen.sing_instructions || '';
   form.querySelector('[data-profile-name]').value = chosen.name || '';
 }
@@ -1260,6 +1295,20 @@ function readModelForm(form, name) {
     values.fallback = {speak: values.fallback_speak, voice: values.fallback_voice};
     delete values.fallback_speak;
     delete values.fallback_voice;
+  }
+  if (name === 'memory') {
+    values.base_url = String(values.base_url || '').trim();
+    values.model = String(values.model || '').trim();
+    values.embedding = {
+      base_url: String(values.embedding_base_url || '').trim(),
+      model: String(values.embedding_model || '').trim(),
+      api_key: values.embedding_api_key || '',
+      timeout_seconds: values.embedding_timeout_seconds,
+    };
+    delete values.embedding_base_url;
+    delete values.embedding_model;
+    delete values.embedding_api_key;
+    delete values.embedding_timeout_seconds;
   }
   return values;
 }

@@ -200,6 +200,7 @@ class PluginManager:
         context = PluginContext(spec.name, options, self.service, self.capabilities,
                                 llm_config_path=self.store.path.parent / self.config.get("llm_config_file", "llm_config.json"),
                                 decision_config_path=self.store.path.parent / self.config.get("decision_config_file", "decision_config.json"),
+                                memory_config_path=self.store.path.parent / self.config.get("memory_config_file", "memory_config.json"),
                                 member_store=self.member_store, speech=self.speech, plugin_active=self.is_active,
                                 usage_path=self.store.path.parent / ".runtime" / "token_usage.json")
         context.project_root = self.directory.parent

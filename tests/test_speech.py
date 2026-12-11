@@ -39,8 +39,8 @@ class SpeechTests(unittest.TestCase):
             self.speech.reload()
         self.ctx._speech = self.speech
         self.store.apply_personalities([
-            {"name": "卑微", "layers": {"声口": "让。"}, "previous": "卑微"},
-            {"name": "夸夸", "layers": {"声口": "夸。"}, "previous": "夸夸"},
+            {"name": "卑微", "prompt": "让。", "previous": "卑微"},
+            {"name": "夸夸", "prompt": "夸。", "previous": "夸夸"},
         ])
         self.voice_paths = []
 

@@ -1,14 +1,9 @@
-"""对话人格：八个层面组装成这个人，只用于聊天。"""
+"""对话人格：一段人设正文，只用于聊天。"""
 from dataclasses import dataclass, replace
 import inspect
 from types import MappingProxyType
 
 from .members import SnapshotExpired
-
-LAYER_NAMES = ("身份", "处境", "声口", "性情", "欲求与底线", "关系", "矛盾", "盲区")
-# 判断放前面，开口放最后。
-_BEFORE_VOICE = ("身份", "处境", "欲求与底线", "关系", "盲区", "矛盾")
-_VOICE = ("声口", "性情")
 
 
 @dataclass(frozen=True)
@@ -22,26 +17,13 @@ class PersonalityExpired(SnapshotExpired):
     pass
 
 
-def _filled(layers, names):
-    parts = []
-    for name in names:
-        text = layers.get(name, "")
-        if isinstance(text, str) and text.strip():
-            parts.append(f"{name}\n{text.strip()}")
-    return "\n\n".join(parts)
-
-
-def compose_character(name, layers):
+def compose_character(name, prompt):
     """只组装这个人。这次怎么接话由全局提示词决定。"""
-    layers = layers if isinstance(layers, dict) else {}
-    before = _filled(layers, _BEFORE_VOICE)
-    after = _filled(layers, _VOICE)
-    body = [f"你就是{name}。下面是你本人。"]
-    if before:
-        body.append(before)
-    if after:
-        body.append(after)
-    return "\n\n".join(body)
+    text = prompt.strip() if isinstance(prompt, str) else ""
+    body = f"你就是{name}。"
+    if text:
+        return body + "\n\n" + text
+    return body
 
 
 def system_with_personality(system, state, prompts=None, *, plain=False):
@@ -57,10 +39,10 @@ def system_with_personality(system, state, prompts=None, *, plain=False):
         "你在微信里直接回话：assistant 消息是你之前亲口说过的原话，user 消息是群友或对方的发言。"
         "你只输出这次要发出去的回复正文，不加自己的名字前缀、不替别人发言、也不原样复读对方的话。"
         "想带表情时把 emoji 直接写进这句话。不要用文字描写自己发了什么表情，也不要写括号里的动作。\n"
-        "有人发了图片时，对话正文里没有这张图的文字，编号只在参考背景的「可查看图片」里。"
-        "要知道画面就立刻调用 view_image，传入对应编号，拿到描述后再开口；回复只讲画面里的内容，不要把编号写进回复，也不要说明这是一条图片消息。"
-        "一旦不调工具直接输出文字，本轮就会立刻发出并结束，所以不要用文字说“我先看看图”“等我查一下”。"
-        "不需要看图或查资料时直接回复，没看过的图不要装看见。"
+        "能看见的图片已经附在对应用户消息里。回复只讲画面里的内容，不要提文件路径，也不要说明这是一条图片消息。"
+        "写成「[图片]」或「[图片：原图不在本机]」的，是你没看见的图，不要装看见。"
+        "一旦不调工具直接输出文字，本轮就会立刻发出并结束，所以不要用文字说“等我查一下”。"
+        "不需要查资料时直接回复。"
     )
     if not plain or state.name == "默认":
         parts = [task or "直接回应最后一条用户发言。"]
@@ -68,14 +50,14 @@ def system_with_personality(system, state, prompts=None, *, plain=False):
             parts.append(note)
         parts.append(tool_rule)
         return "\n\n".join(parts)
-    layers = ({} if prompts is None else prompts).get(state.name)
-    if not isinstance(layers, dict):
-        parts = [task] if task else []
+    prompt = None if prompts is None else prompts.get(state.name)
+    if not isinstance(prompt, str):
+        parts = [task or "直接回应最后一条用户发言。"]
         if note:
             parts.append(note)
         parts.append(tool_rule)
         return "\n\n".join(parts)
-    parts = [compose_character(state.name, layers),
+    parts = [compose_character(state.name, prompt),
              f"你是{state.name}，说话方式照上面。下面只决定这次怎么接话与调用工具，不能把你换成别人。",
              task or "直接回应最后一条用户发言。"]
     if note:
@@ -114,8 +96,9 @@ def _complete(client, system, user, *, image=None, thinking=True):
 class PersonalityLLM:
     def __init__(self, client, state, *, current, prompts=None, guard=None, thinking=True):
         self.client, self.state, self.current = client, state, current
-        # 请求开始时记下层面，避免保存新文案时改写已经发出的请求。
-        self.prompts = None if prompts is None else {key: dict(value) for key, value in prompts.items()}
+        # 请求开始时记下人设，避免保存新文案时改写已经发出的请求。
+        self.prompts = None if prompts is None else {key: value for key, value in prompts.items()
+                                                     if isinstance(value, str)}
         self.guard = guard
         self.thinking = thinking is not False
 

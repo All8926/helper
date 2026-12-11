@@ -17,7 +17,8 @@ from .memory import DIARY_DAYS, SOURCE_CHARS, SOURCE_LINE_CHARS, SOURCE_LINES
 from .room_behavior import (BehaviorError, RESERVED_PERSONALITY,
                             alias_mentioned as name_mentioned, normalize_personalities,
                             normalize_private_chat, normalize_room_setting, normalize_voice_library,
-                            public_personalities, normalize_global_prompt, normalize_reply_limit, write_json)
+                            persona_signature, public_personalities, normalize_global_prompt,
+                            normalize_reply_limit, write_json)
 from .text import validate_mentions
 
 logger = logging.getLogger("Members")
@@ -104,6 +105,7 @@ class MemberStore:
         self.history_enabled = options.get("history_enabled", False)
         if type(self.history_enabled) is not bool:
             raise MemberError("history_enabled 必须是布尔值")
+        # 旧配置里的 daily_clear 仍要是布尔值，但不再据此删除原文。
         self.daily_clear = options.get("daily_clear", False)
         if type(self.daily_clear) is not bool:
             raise MemberError("daily_clear 必须是布尔值")
@@ -145,6 +147,7 @@ class MemberStore:
                 self.profiles.append((room, key, name.strip(), display.strip(), wxid, normalized))
         self._load_behavior(options)
         self._lock = threading.RLock()
+        self._private_personality_hooks = []
         self._db = None
         self._closed = False
 
@@ -249,6 +252,22 @@ class MemberStore:
                     account TEXT NOT NULL, room TEXT NOT NULL, sender_id TEXT NOT NULL,
                     facts TEXT NOT NULL, updated_at TEXT NOT NULL,
                     PRIMARY KEY(account,room,sender_id));
+                CREATE TABLE IF NOT EXISTS memory_items (
+                    id TEXT PRIMARY KEY, account TEXT NOT NULL, room TEXT NOT NULL,
+                    layer TEXT NOT NULL, subject TEXT NOT NULL DEFAULT '',
+                    title TEXT NOT NULL, content TEXT NOT NULL, source_ids TEXT NOT NULL,
+                    embedding TEXT NOT NULL DEFAULT '', embedding_model TEXT NOT NULL DEFAULT '',
+                    embedding_dim INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS memory_items_by_room
+                    ON memory_items(account, room, layer, subject);
+                CREATE VIRTUAL TABLE IF NOT EXISTS memory_items_fts USING fts5(
+                    item_id UNINDEXED, account UNINDEXED, room UNINDEXED, tokens);
+                CREATE TABLE IF NOT EXISTS memory_progress (
+                    account TEXT NOT NULL, room TEXT NOT NULL, until_id INTEGER,
+                    last_error TEXT, summary TEXT NOT NULL DEFAULT '',
+                    migrated INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL,
+                    PRIMARY KEY(account, room));
                 CREATE TABLE IF NOT EXISTS room_proactive (
                     account TEXT NOT NULL, room TEXT NOT NULL, bias REAL NOT NULL,
                     PRIMARY KEY(account,room));
@@ -263,6 +282,8 @@ class MemberStore:
                 db.execute("ALTER TABLE messages ADD COLUMN kind TEXT NOT NULL DEFAULT 'text'")
             if "media_ref" not in message_columns:
                 db.execute("ALTER TABLE messages ADD COLUMN media_ref TEXT NOT NULL DEFAULT ''")
+            if "image_path" not in message_columns:
+                db.execute("ALTER TABLE messages ADD COLUMN image_path TEXT NOT NULL DEFAULT ''")
             if "mode" not in {row["name"] for row in db.execute("PRAGMA table_info(room_voices)")}:
                 db.execute("ALTER TABLE room_voices ADD COLUMN mode TEXT NOT NULL DEFAULT 'always'")
             with db:
@@ -312,12 +333,7 @@ class MemberStore:
                         ON CONFLICT(account,room) DO UPDATE SET local_day=excluded.local_day,
                         generation=chat_buffers.generation+1 WHERE chat_buffers.local_day<>excluded.local_day""",
                                (self.account, room, day))
-                    if self.daily_clear:
-                        # 群聊先留下可压缩的材料。私聊只删过期原文，不写群日记。
-                        if room in self.groups:
-                            self._stash_digest_source(db, room, start)
-                        db.execute("DELETE FROM messages WHERE account=? AND room=? AND received_at<?",
-                                   (self.account, room, start))
+                    # 原文留下。跨天只推进日期和 generation，用来取消还没发出的旧回复。
             self._active_day = day
             return True
 
@@ -331,6 +347,8 @@ class MemberStore:
                 db.execute("DELETE FROM room_digests WHERE account=? AND room=?", (self.account, room))
                 db.execute("DELETE FROM pending_digests WHERE account=? AND room=?", (self.account, room))
                 db.execute("DELETE FROM person_facts WHERE account=? AND room=?", (self.account, room))
+                from .memory import wipe_memory
+                wipe_memory(db, self.account, room)
                 db.execute("UPDATE chat_buffers SET generation=generation+1 WHERE account=? AND room=?",
                            (self.account, room))
             return count
@@ -489,7 +507,11 @@ class MemberStore:
 
     def prompts(self):
         """回复只带上开着的人格。关掉的选择先留着，重新打开后再用。"""
-        return {item["name"]: item["layers"] for item in self.personalities if item.get("enabled", True)}
+        return {item["name"]: item.get("prompt", "") for item in self.personalities if item.get("enabled", True)}
+
+    def watch_private_personality(self, hook):
+        """私聊人格切换后通知。群聊切换不走这里。"""
+        self._private_personality_hooks.append(hook)
 
     def room_admins(self, room):
         with self._lock:
@@ -586,7 +608,7 @@ class MemberStore:
     def apply_personalities(self, raw):
         items = normalize_personalities(raw)
         with self._lock:
-            old = {item["name"]: item["layers"] for item in self.personalities}
+            old = {item["name"]: persona_signature(item) for item in self.personalities}
             old_enabled = {item["name"]: item.get("enabled", True) for item in self.personalities}
             for item in items:
                 previous = item["previous"]
@@ -596,9 +618,9 @@ class MemberStore:
                         raise MemberError(f"找不到要改名的人格：{previous}")
                     self._rename_personality(previous, item["name"])
                 # 文案或开关变了，正在发出的旧回复作废。选择本身先留着。
-                layers_changed = old.get(source) not in (None, item["layers"])
+                changed = old.get(source) not in (None, persona_signature(item))
                 enabled_changed = source in old_enabled and old_enabled[source] != item["enabled"]
-                if layers_changed or enabled_changed:
+                if changed or enabled_changed:
                     self._bump_personality(item["name"])
             new_names = {item["name"] for item in items}
             for room in self.groups:
@@ -750,12 +772,21 @@ class MemberStore:
 
     def _sync_private_personality(self, wxid, name):
         """按联系人写入人格。名字变了才增加代际，用来取消这个人还没发出的旧回复。"""
-        with self._lock, self._connection() as db:
-            db.execute("""INSERT INTO room_personalities VALUES(?,?,?,1)
-                ON CONFLICT(account,room) DO UPDATE SET name=excluded.name,
-                generation=room_personalities.generation+1 WHERE room_personalities.name<>excluded.name""",
-                       (self.account, wxid, name))
-        return self.personality(wxid)
+        with self._lock:
+            previous = self.personality(wxid).name
+            with self._connection() as db:
+                db.execute("""INSERT INTO room_personalities VALUES(?,?,?,1)
+                    ON CONFLICT(account,room) DO UPDATE SET name=excluded.name,
+                    generation=room_personalities.generation+1 WHERE room_personalities.name<>excluded.name""",
+                           (self.account, wxid, name))
+            current = self.personality(wxid)
+        if previous != name:
+            for hook in list(self._private_personality_hooks):
+                try:
+                    hook(wxid, name)
+                except Exception:
+                    logger.warning("私聊人格切换通知失败：room=%s", wxid, exc_info=True)
+        return current
 
     def _mutate_config(self, mutate):
         raw = json.loads(self.config_file.read_text(encoding="utf-8-sig"))
@@ -1076,6 +1107,7 @@ class MemberStore:
                     continue
                 item = dict(row)
                 item["kind"] = kind
+                item["image_path"] = self._open_image_path(row) if kind == "image" else ""
                 item["media_ref"] = self._visible_image_ref(row) if kind == "image" else ""
                 item["speaker"] = self._context_speaker(message.chat_id, row["sender_id"], row["bot_generated"])
                 previous.append(item)
@@ -1191,7 +1223,7 @@ class MemberStore:
         cutoff = (self._now() - timedelta(seconds=max(1, int(seconds)))).astimezone(timezone.utc).isoformat()
         with self._lock:
             rows = self._connection().execute(
-                """SELECT id, sender_id, text, received_at, bot_generated, session_id, sequence, kind, media_ref
+                """SELECT id, sender_id, text, received_at, bot_generated, session_id, sequence, kind, media_ref, image_path
                    FROM messages WHERE account=? AND room=? AND received_at>=?
                    ORDER BY id DESC LIMIT ?""",
                 (self.account, room, cutoff, max(1, int(limit)) * 3),
@@ -1209,6 +1241,7 @@ class MemberStore:
                     "sender_id": row["sender_id"],
                     "text": text if clip is None else text[:clip],
                     "kind": kind,
+                    "image_path": self._open_image_path(row) if kind == "image" else "",
                     "media_ref": self._visible_image_ref(row) if kind == "image" else "",
                     "bot": bool(row["bot_generated"]),
                     "session_id": row["session_id"] or "",
@@ -1333,6 +1366,34 @@ class MemberStore:
                               sequence=0, data={"bot_generated": True})
         return self.record(reply)
 
+    def has_bot_message(self, room):
+        """这个会话里是否已经有机器人说过的话。"""
+        with self._lock:
+            row = self._connection().execute(
+                "SELECT 1 FROM messages WHERE account=? AND room=? AND bot_generated=1 LIMIT 1",
+                (self.account, room)).fetchone()
+            return row is not None
+
+    def note_bot_text(self, room, text):
+        """把主动发出的文字写入流水。私聊开场白用这个，不依赖一条来消息。"""
+        from .sdk import Message
+        if not isinstance(text, str) or not text.strip():
+            return False
+        message = Message(text.strip(), room, sender_id=self.account, is_group=str(room).endswith("@chatroom"),
+                          is_self=True, session_id="outgoing", sequence=0, data={"bot_generated": True})
+        return self.record(message)
+
+    def _open_image_path(self, row):
+        """文件还在时返回绝对路径。路径不进提示词。"""
+        raw = row["image_path"] if "image_path" in row.keys() else ""
+        if not isinstance(raw, str) or not raw:
+            return ""
+        try:
+            from .images import validate_image_path
+            return str(validate_image_path(raw))
+        except (OSError, ValueError):
+            return ""
+
     def _visible_image_ref(self, row):
         """编号只在文件还在时交给模型。路径不进上下文。"""
         from .vision import catalog
@@ -1361,27 +1422,33 @@ class MemberStore:
             self.rollover()
             db.execute("INSERT OR IGNORE INTO room_members VALUES(?,?,?)",
                        (self.account, message.chat_id, message.sender_id))
-            kind, ref, text = "text", "", message.text
+            kind, ref, path, text = "text", "", "", message.text
             if image:
                 kind, text = "image", ""
                 if message.data.get("image_status") == "ready" and message.image_path:
                     from .vision import catalog
-                    ref = catalog.remember(message.chat_id, message.sender_id,
-                                           message.data.get("native_message_id"), message.image_path)
+                    try:
+                        from .images import validate_image_path
+                        path = str(validate_image_path(message.image_path))
+                    except (OSError, ValueError):
+                        path = ""
+                    if path:
+                        ref = catalog.remember(message.chat_id, message.sender_id,
+                                               message.data.get("native_message_id"), path)
             result = db.execute("""INSERT OR IGNORE INTO messages
-                (account,room,sender_id,text,received_at,session_id,sequence,is_self,bot_generated,kind,media_ref)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                (account,room,sender_id,text,received_at,session_id,sequence,is_self,bot_generated,kind,media_ref,image_path)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (self.account, message.chat_id, message.sender_id, text,
                  self._now().astimezone(timezone.utc).isoformat(), message.session_id, message.sequence,
-                 int(message.is_self), int(bool(message.data.get("bot_generated"))), kind, ref))
+                 int(message.is_self), int(bool(message.data.get("bot_generated"))), kind, ref, path))
             if result.rowcount > 0:
                 return True
-            # 同一条图片先以空编号入库时，下载完成后再补上编号。
-            if not ref:
+            # 同一条图片先以空编号入库时，下载完成后再补上编号和路径。
+            if not ref and not path:
                 return False
-            updated = db.execute("""UPDATE messages SET kind='image', media_ref=?
+            updated = db.execute("""UPDATE messages SET kind='image', media_ref=?, image_path=?
                 WHERE account=? AND session_id=? AND sequence=? AND sequence>0 AND media_ref=''""",
-                (ref, self.account, message.session_id, message.sequence))
+                (ref, path, self.account, message.session_id, message.sequence))
             return updated.rowcount > 0
 
     def history(self, name, room=None, *, limit=100, since=None):

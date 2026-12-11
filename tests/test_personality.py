@@ -35,7 +35,7 @@ class PersonalityTests(unittest.TestCase):
     def setUp(self):
         daily.DailySummaryTests.setUp(self)
         self.store.apply_personalities([
-            {"name": name, "layers": {"声口": "说话短。"}, "previous": name}
+            {"name": name, "prompt": "说话短。", "previous": name}
             for name in ("嘴臭", "卑微", "夸夸")
         ])
 
@@ -65,8 +65,8 @@ class PersonalityTests(unittest.TestCase):
         self.store.apply_voice_library([{"name": "瑶音", "voice_id": "a" * 32},
                                         {"name": "别的", "voice_id": "b" * 32}])
         self.store.apply_personalities([
-            {"name": "瑶", "layers": {"声口": "软。"}, "voice": "瑶音", "previous": "瑶"},
-            {"name": "嘴臭", "layers": {"声口": "说话短。"}, "previous": "嘴臭"},
+            {"name": "瑶", "prompt": "软。", "voice": "瑶音", "previous": "瑶"},
+            {"name": "嘴臭", "prompt": "说话短。", "previous": "嘴臭"},
         ])
         self.store.set_voice(ROOM, "b" * 32, "别的", enabled=False)
         self.store.set_personality(ROOM, "瑶")
@@ -87,10 +87,10 @@ class PersonalityTests(unittest.TestCase):
         self.store.set_personality(ROOM, "嘴臭")
         with self.assertRaises(BehaviorError):
             self.store.apply_personalities([
-                {"name": "嘴臭", "layers": {"声口": "说话短。"}, "enabled": "no", "previous": "嘴臭"}])
+                {"name": "嘴臭", "prompt": "说话短。", "enabled": "no", "previous": "嘴臭"}])
         self.store.apply_personalities([
-            {"name": "嘴臭", "layers": {"声口": "说话短。"}, "enabled": False, "previous": "嘴臭"},
-            {"name": "夸夸", "layers": {"声口": "夸。"}, "previous": "夸夸"},
+            {"name": "嘴臭", "prompt": "说话短。", "enabled": False, "previous": "嘴臭"},
+            {"name": "夸夸", "prompt": "夸。", "previous": "夸夸"},
         ])
         self.assertEqual(self.store.personality(ROOM).name, "嘴臭")
         self.assertNotIn("嘴臭", self.store.prompts())
@@ -107,8 +107,8 @@ class PersonalityTests(unittest.TestCase):
         self.assertNotIn("说话短", provider.call_args.args[0])
         self.assertIn("只回眼前这个人", provider.call_args.args[0])
         self.store.apply_personalities([
-            {"name": "嘴臭", "layers": {"声口": "说话短。"}, "enabled": True, "previous": "嘴臭"},
-            {"name": "夸夸", "layers": {"声口": "夸。"}, "previous": "夸夸"},
+            {"name": "嘴臭", "prompt": "说话短。", "enabled": True, "previous": "嘴臭"},
+            {"name": "夸夸", "prompt": "夸。", "previous": "夸夸"},
         ])
         self.ctx.llm_for(self.message("问题")).chat("只回眼前这个人", "输入")
         self.assertTrue(provider.call_args.args[0].startswith("你就是嘴臭"))
@@ -116,7 +116,7 @@ class PersonalityTests(unittest.TestCase):
     def test_closed_library_voice_is_not_applied_when_switching_personality(self):
         self.store.apply_voice_library([{"name": "瑶音", "voice_id": "a" * 32, "enabled": False}])
         self.store.apply_personalities([
-            {"name": "瑶", "layers": {"声口": "软。"}, "voice": "瑶音", "previous": "瑶"},
+            {"name": "瑶", "prompt": "软。", "voice": "瑶音", "previous": "瑶"},
         ])
         self.store.set_voice(ROOM, "b" * 32, "别的")
         prepared = prepare_switch(self.message("/切换人格 瑶"), self.store)
@@ -439,7 +439,7 @@ class PersonalityTests(unittest.TestCase):
         msg = self.chat(sequence=102)
         self.now += timedelta(seconds=1)
         plugin.on_message(msg, self.ctx)
-        self.assertEqual(self.backend.sent, [])
+        self.assertEqual(self.backend.sent, [(ROOM, "这是回答。", 102)])
 
     def test_clear_and_personality_change_during_chat_request_cancel_reply(self):
         for mutation in (lambda: self.store.clear(ROOM), lambda: self.store.set_personality(ROOM, "卑微")):

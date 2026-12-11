@@ -488,41 +488,83 @@ class LLMClient:
             payload["response_format"] = {"type": "json_object"}
         return changed
 
+    def _turn_content(self, content):
+        """文本保持字符串。图片只接受本机生成的 data URL。"""
+        if isinstance(content, str) and content.strip():
+            return content
+        if not isinstance(content, list):
+            return None
+        parts = []
+        for part in content:
+            if not isinstance(part, dict):
+                continue
+            if part.get("type") == "text" and isinstance(part.get("text"), str) and part["text"].strip():
+                parts.append({"type": "text", "text": part["text"]})
+            elif part.get("type") == "image_url" and isinstance(part.get("image_url"), dict):
+                url = part["image_url"].get("url")
+                if self._image_url(url):
+                    parts.append({"type": "image_url", "image_url": {"url": url}})
+        return parts or None
+
+    @staticmethod
+    def _image_url(url):
+        if not isinstance(url, str) or len(url) > 6 * 1024 * 1024:
+            return False
+        header, separator, payload_text = url.partition(";base64,")
+        return (separator == ";base64," and header in (
+            "data:image/jpeg", "data:image/png", "data:image/gif", "data:image/webp") and bool(payload_text))
+
     @staticmethod
     def _user_content(user, image):
         # 只接受本机生成的 data URL，不让接口去拉取外部图片地址。
         if image is None:
             return user
-        if not isinstance(image, str) or len(image) > 6 * 1024 * 1024:
-            raise LLMError("图片内容无效或过大")
-        header, separator, payload_text = image.partition(";base64,")
-        if separator != ";base64," or header not in (
-                "data:image/jpeg", "data:image/png", "data:image/gif", "data:image/webp") or not payload_text:
+        if not LLMClient._image_url(image):
             raise LLMError("图片内容无效或过大")
         return [{"type": "text", "text": user}, {"type": "image_url", "image_url": {"url": image}}]
 
     def _messages(self, system, user, image):
-        """支持单条文本或已按 user/assistant 拆好的多轮对话。"""
+        """支持单条文本或已按 user/assistant 拆好的多轮对话。某一轮可以带图片。"""
         messages = [{"role": "system", "content": system}]
         if isinstance(user, (list, tuple)):
-            turns = [{"role": item["role"], "content": item["content"]} for item in user
-                     if isinstance(item, dict) and item.get("role") in ("user", "assistant")
-                     and isinstance(item.get("content"), str) and item["content"].strip()]
+            turns = []
+            for item in user:
+                if not isinstance(item, dict) or item.get("role") not in ("user", "assistant"):
+                    continue
+                content = self._turn_content(item.get("content"))
+                if content is None:
+                    continue
+                turns.append({"role": item["role"], "content": content})
             if not turns or turns[-1]["role"] != "user":
                 raise LLMError("对话消息列表必须以用户发言结尾")
             if image is not None:
-                turns[-1] = {"role": "user", "content": self._user_content(turns[-1]["content"], image)}
+                last = turns[-1]["content"]
+                if not isinstance(last, str):
+                    raise LLMError("图片内容无效或过大")
+                turns[-1] = {"role": "user", "content": self._user_content(last, image)}
             messages.extend(turns)
             return messages
         messages.append({"role": "user", "content": self._user_content(user, image)})
         return messages
+
+    def _has_image(self, user, image):
+        if image is not None:
+            return True
+        if not isinstance(user, (list, tuple)):
+            return False
+        for item in user:
+            content = item.get("content") if isinstance(item, dict) else None
+            if isinstance(content, list) and any(isinstance(part, dict) and part.get("type") == "image_url"
+                                                  for part in content):
+                return True
+        return False
 
     def _base_payload(self, system, user, image, thinking):
         payload = {"model": self.model, "messages": self._messages(system, user, image),
                    self.token_limit_parameter: self.max_tokens, "stream": False, **self.extra_body}
         self._apply_thinking(payload, thinking)
         # 看图要上传图片，短超时很容易失败；不超过配置允许的 60 秒。
-        wait = min(60, max(self.timeout, 45)) if image is not None else self.timeout
+        wait = min(60, max(self.timeout, 45)) if self._has_image(user, image) else self.timeout
         return payload, wait
 
     def _post_json(self, url, payload, timeout, api_key):

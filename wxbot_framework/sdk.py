@@ -586,7 +586,7 @@ class LegacyService:
 
 class PluginContext:
     def __init__(self, name, options, service, capabilities, *, llm_config_path=None, decision_config_path=None,
-                 member_store=None, speech=None, plugin_active=None, usage_path=None):
+                 member_store=None, speech=None, plugin_active=None, usage_path=None, memory_config_path=None):
         self.name = name
         self.config = MappingProxyType(copy.deepcopy(options))
         self.logger = logging.getLogger(f"Plugin.{name}")
@@ -594,6 +594,7 @@ class PluginContext:
         self._service = service
         self._llm_config_path = llm_config_path
         self._decision_config_path = decision_config_path
+        self.memory_config_path = memory_config_path
         self._usage_path = usage_path
         self._llm = None
         self._members = member_store

@@ -93,7 +93,7 @@ class DailySummaryTests(unittest.TestCase):
         self.assertEqual(snapshot.day, "2026-10-10")
         self.now += timedelta(seconds=1)
         self.assertTrue(self.store.rollover())
-        self.assertEqual(self.store.history("测试成员", ROOM), [])
+        self.assertEqual([row["text"] for row in self.store.history("测试成员", ROOM)], ["今晚聊聊天"])
         self.assertFalse(self.store.snapshot_is_current(snapshot))
         self.assertEqual(self.store.resolve("测试成员", ROOM).wxid, CAT)
         self.store.record(self.message("新的一天"))
@@ -106,7 +106,7 @@ class DailySummaryTests(unittest.TestCase):
         self.now += timedelta(days=2)
         reopened = self.new_store()
         self.assertEqual(reopened.today_snapshot("测试成员", ROOM).messages, ())
-        self.assertEqual(reopened.history("测试成员", ROOM), [])
+        self.assertEqual([row["text"] for row in reopened.history("测试成员", ROOM)], ["旧记录"])
 
     def test_restart_same_day_retains_all_text_and_aliases(self):
         self.store.record(self.message("今天的话"))

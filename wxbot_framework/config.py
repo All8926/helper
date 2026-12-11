@@ -36,6 +36,8 @@ def initialize_configs(directory):
         created.append(destination.name)
     if ensure_decision_config(directory):
         created.append("decision_config.json")
+    if ensure_memory_config(directory):
+        created.append("memory_config.json")
     return created
 
 
@@ -67,6 +69,24 @@ def ensure_decision_config(directory, template=None):
         return False
     if legacy is not None:
         llm_path.write_text(json.dumps(llm_raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return True
+
+
+def ensure_memory_config(directory, template=None):
+    """补上记忆模型配置。没有文件时从示例拷一份，不覆盖已有配置。"""
+    directory = Path(directory)
+    destination = directory / "memory_config.json"
+    if destination.exists():
+        return False
+    template_path = Path(template) if template else directory / "memory_config.example.json"
+    if not template_path.is_file():
+        return False
+    text = template_path.read_text(encoding="utf-8-sig")
+    try:
+        with destination.open("x", encoding="utf-8", newline="\n") as output:
+            output.write(text)
+    except FileExistsError:
+        return False
     return True
 
 

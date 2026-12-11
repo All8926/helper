@@ -14,7 +14,13 @@ RESERVED_PERSONALITY = "默认"
 MAX_ADMINS = 32
 MAX_ALIASES = 8
 MAX_PERSONALITIES = 128
-MAX_LAYER = 2000
+MAX_PROMPT = 8000
+MAX_GREETING = 2000
+MAX_WORLD_ENTRIES = 48
+MAX_WORLD_KEYS = 8
+MAX_WORLD_KEY = 32
+MAX_WORLD_CONTENT = 800
+WORLD_NOTE_LIMIT = 1500
 MAX_VOICE_LIBRARY = 24
 DEFAULT_CONTEXT_HOURS = 6
 DEFAULT_CONTEXT_LIMIT = 300
@@ -46,16 +52,87 @@ def item_enabled(item, label):
     return item["enabled"]
 
 
+def _plain(value, limit, label):
+    if value is None:
+        value = ""
+    if not isinstance(value, str) or "\0" in value:
+        raise BehaviorError(f"{label}应为文本")
+    text = value.strip()
+    if len(text) > limit:
+        raise BehaviorError(f"{label}不超过 {limit} 字")
+    return text
+
+
+def normalize_world_book(raw, name):
+    """整理一份人格的世界书。常驻条目和关键词条目都只保留正文。"""
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or len(raw) > MAX_WORLD_ENTRIES:
+        raise BehaviorError(f"「{name}」的世界书最多 {MAX_WORLD_ENTRIES} 条")
+    result = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise BehaviorError(f"「{name}」的世界书条目无效")
+        keys = item.get("keys") or []
+        if isinstance(keys, str):
+            keys = [keys]
+        if not isinstance(keys, list) or len(keys) > MAX_WORLD_KEYS:
+            raise BehaviorError(f"「{name}」的每条世界书最多 {MAX_WORLD_KEYS} 个关键词")
+        cleaned = []
+        for key in keys:
+            text = _plain(key, MAX_WORLD_KEY, f"「{name}」的世界书关键词")
+            if text and text not in cleaned:
+                cleaned.append(text)
+        content = _plain(item.get("content", ""), MAX_WORLD_CONTENT, f"「{name}」的世界书正文")
+        if not content:
+            continue
+        constant = item.get("constant", False)
+        if type(constant) is not bool:
+            raise BehaviorError(f"「{name}」的世界书常驻开关应为开或关")
+        enabled = item.get("enabled", True)
+        if enabled is None:
+            enabled = True
+        if type(enabled) is not bool:
+            raise BehaviorError(f"「{name}」的世界书开关应为开或关")
+        result.append({"keys": cleaned, "content": content, "constant": constant, "enabled": enabled})
+    return result
+
+
+def persona_world(personalities, name, texts):
+    """当前人格启用时，按这几句文本选出要注入的世界书。"""
+    item = next((row for row in personalities or () if row.get("name") == name and row.get("enabled", True)), None)
+    return world_note((item or {}).get("world_book") or [], texts)
+
+
+def world_note(entries, texts, limit=WORLD_NOTE_LIMIT):
+    """常驻条目先放，其余按当前文本做不区分大小写的子串匹配。合计不超过上限。"""
+    blob = "\n".join(text for text in texts if isinstance(text, str)).casefold()
+    chosen, used = [], 0
+    ranked = [item for item in entries if item.get("enabled", True) and item.get("constant")]
+    ranked += [item for item in entries if item.get("enabled", True) and not item.get("constant")]
+    for item in ranked:
+        if not item.get("constant"):
+            keys = [key.casefold() for key in item.get("keys") or [] if key]
+            if not any(key in blob for key in keys):
+                continue
+        content = item.get("content") or ""
+        if not content or used >= limit:
+            break
+        piece = content[:limit - used]
+        chosen.append(piece)
+        used += len(piece)
+    return "\n".join(chosen)
+
+
 def normalize_personalities(raw):
-    """整理人格库。没有配置就是空的，不预置任何人格。旧的整段提示词直接丢掉。"""
-    from .personality import LAYER_NAMES
+    """整理人格库。没有配置就是空的，不预置任何人格。"""
     if raw is None:
         return []
     if not isinstance(raw, list) or len(raw) > MAX_PERSONALITIES:
         raise BehaviorError(f"人格最多 {MAX_PERSONALITIES} 份")
     result, seen = [], set()
     for item in raw:
-        if not isinstance(item, dict) or "layers" not in item:
+        if not isinstance(item, dict) or "prompt" not in item:
             continue
         name = item.get("name")
         if not isinstance(name, str) or not PERSONALITY_NAME.fullmatch(name.strip()):
@@ -63,22 +140,8 @@ def normalize_personalities(raw):
         name = name.strip()
         if name == RESERVED_PERSONALITY:
             raise BehaviorError("「默认」表示不使用人格，不能作为人格名称")
-        raw_layers = item.get("layers")
-        if not isinstance(raw_layers, dict):
-            raise BehaviorError("人格层面应为文本")
-        if set(raw_layers) - set(LAYER_NAMES):
-            raise BehaviorError("人格层面名称无效")
-        layers = {}
-        for key in LAYER_NAMES:
-            value = raw_layers.get(key, "")
-            if value is None:
-                value = ""
-            if not isinstance(value, str) or "\0" in value:
-                raise BehaviorError(f"{name}的{key}应为文本")
-            text = value.strip()
-            if len(text) > MAX_LAYER:
-                raise BehaviorError(f"{name}的{key}不超过 {MAX_LAYER} 字")
-            layers[key] = text
+        prompt = _plain(item.get("prompt", ""), MAX_PROMPT, f"{name}的人设")
+        greeting = _plain(item.get("greeting", ""), MAX_GREETING, f"{name}的开场白")
         voice = item.get("voice", "")
         if voice is None:
             voice = ""
@@ -92,14 +155,25 @@ def normalize_personalities(raw):
         if not isinstance(previous, str) or len(previous) > 16:
             raise BehaviorError("原人格名称无效")
         seen.add(name)
-        result.append({"name": name, "layers": layers, "voice": voice.strip(), "previous": previous.strip(),
+        result.append({"name": name, "prompt": prompt, "greeting": greeting,
+                       "world_book": normalize_world_book(item.get("world_book"), name),
+                       "voice": voice.strip(), "previous": previous.strip(),
                        "enabled": item_enabled(item, f"人格「{name}」")})
     return result
 
 
 def public_personalities(items):
-    return [{"name": item["name"], "layers": dict(item["layers"]), "voice": item.get("voice", ""),
-             "enabled": item.get("enabled", True)} for item in items]
+    return [{"name": item["name"], "prompt": item.get("prompt", ""), "greeting": item.get("greeting", ""),
+             "world_book": [dict(entry) for entry in item.get("world_book") or []],
+             "voice": item.get("voice", ""), "enabled": item.get("enabled", True)} for item in items]
+
+
+def persona_signature(item):
+    """人设、开场白和世界书变了，正在发出的旧回复就要作废。"""
+    books = tuple((tuple(entry.get("keys") or ()), entry.get("content", ""),
+                   bool(entry.get("constant")), bool(entry.get("enabled", True)))
+                  for entry in item.get("world_book") or [])
+    return (item.get("prompt", ""), item.get("greeting", ""), books)
 
 
 def normalize_voice_library(raw):

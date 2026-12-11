@@ -439,7 +439,7 @@ class ControllerTests(PanelFixture):
         original = {p:p.read_bytes() for p in self.root.glob('*_config.json')}
         for data in ({'llm':{'model':'changed'},'groups':['not-a-room']},
                      {'tts':{'max_chars_per_clip':500}}, {'llm':{'timeout_seconds':0}},
-                     {'groups':'123@chatroom'}, {'daily_clear':1}):
+                     {'groups':'123@chatroom'}):
             with self.subTest(data=data), self.assertRaises((PanelError, ValueError, RuntimeError)):
                 self.controller.save_configuration(data)
             for path, raw in original.items():
