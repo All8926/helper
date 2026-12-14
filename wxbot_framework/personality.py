@@ -18,6 +18,39 @@ class PersonalityExpired(SnapshotExpired):
     pass
 
 
+_EXAMPLE = "【对话示例】"
+_SAMPLE = "<START>"
+_EXAMPLE_KEEP = 2
+_EXAMPLE_FALLBACK = 400
+# 括号和旁白只在最后一条用户消息上说一次。这里留角色、看图和工具，避免同一段规矩送两遍。
+_REPLY_RULES = (
+    "assistant 是你已经说过的话，user 是对方的话。"
+    "只写这次要发出的回复，不加自己的名字，不替别人说，不把对方的话再说一遍。"
+    "表情用 emoji 写进这句话，不要用文字描写自己在发表情。"
+    "用户消息里附上的图才算看见，只讲画面，不提路径，也不说这是图片消息。"
+    "写成「[图片]」或「[图片：原图不在本机]」的是没看见的图，不要装看见。这次没有图片就不要写「[图片]」。"
+    "不调用工具就直接发出，不要说等你查。不需要查就直接回。"
+)
+
+
+def clip_examples(prompt):
+    """回复只带前两段对话示例。人设库里的原文不动。没有分段标记时最多留 400 字。"""
+    if not isinstance(prompt, str) or _EXAMPLE not in prompt:
+        return prompt
+    head, tail = prompt.split(_EXAMPLE, 1)
+    body = tail.strip()
+    samples = [part.strip() for part in body.split(_SAMPLE)[1:] if part.strip()]
+    if not samples:
+        kept = body[:_EXAMPLE_FALLBACK]
+        if kept == body:
+            return prompt
+    elif len(samples) <= _EXAMPLE_KEEP:
+        return prompt
+    else:
+        kept = "\n".join(f"{_SAMPLE}\n{part}" for part in samples[:_EXAMPLE_KEEP])
+    return head.rstrip() + "\n\n" + _EXAMPLE + "\n" + kept
+
+
 def compose_character(name, prompt):
     """只组装这个人。这次怎么接话由全局提示词决定。"""
     text = prompt.strip() if isinstance(prompt, str) else ""
@@ -25,6 +58,14 @@ def compose_character(name, prompt):
     if text:
         return body + "\n\n" + text
     return body
+
+
+def _with_rules(task, note):
+    """规矩放在会变动的参考背景前面，日期和记忆变了也不用重发前面那段。"""
+    parts = [task or "直接回应最后一条用户发言。", _REPLY_RULES]
+    if note:
+        parts.append(note)
+    return "\n\n".join(parts)
 
 
 def system_with_personality(system, state, prompts=None, *, plain=False, card_system=""):
@@ -36,42 +77,23 @@ def system_with_personality(system, state, prompts=None, *, plain=False, card_sy
         task, note = raw[:idx].strip(), raw[idx:].strip()
     else:
         task, note = raw, ""
-    tool_rule = (
-        "你在微信里直接回话：assistant 消息是你之前亲口说过的原话，user 消息是群友或对方的发言。"
-        "你只输出这次要发出去的回复正文，不加自己的名字前缀、不替别人发言、也不原样复读对方的话。"
-        "想带表情时把 emoji 直接写进这句话。不要用文字描写自己发了什么表情。\n"
-        "能看见的图片已经附在对应用户消息里。回复只讲画面里的内容，不要提文件路径，也不要说明这是一条图片消息。"
-        "写成「[图片]」或「[图片：原图不在本机]」的，是你没看见的图，不要装看见。这次没有图片时，不要自己写「[图片]」。"
-        "一旦不调工具直接输出文字，本轮就会立刻发出并结束，所以不要用文字说“等我查一下”。"
-        "不需要查资料时直接回复。\n"
-        "这条会直接发到微信。只写你要发出的那句话，不要写括号、动作、神态、心理或旁白，也不要交代你怎么改写的。"
-        "角色系统提示里明确允许的旁白才可以写。"
-    )
     if not plain or state.name == "默认":
-        parts = [task or "直接回应最后一条用户发言。"]
-        if note:
-            parts.append(note)
-        parts.append(tool_rule)
-        return "\n\n".join(parts)
+        return _with_rules(task, note)
     prompt = None if prompts is None else prompts.get(state.name)
     if isinstance(prompt, str):
-        prompt = fill_card_names(prompt, state.name)
+        prompt = clip_examples(fill_card_names(prompt, state.name))
     if not isinstance(prompt, str):
-        parts = [task or "直接回应最后一条用户发言。"]
-        if note:
-            parts.append(note)
-        parts.append(tool_rule)
-        return "\n\n".join(parts)
+        return _with_rules(task, note)
     parts = []
     card = card_system.strip() if isinstance(card_system, str) else ""
     if card:
         parts.append(card)
     parts.extend((compose_character(state.name, prompt),
                   f"你是{state.name}。上面决定你知道什么、会怎么想，不是一段要照抄的旁白。",
-                  task or "直接回应最后一条用户发言。"))
+                  task or "直接回应最后一条用户发言。",
+                  _REPLY_RULES))
     if note:
         parts.append(note)
-    parts.append(tool_rule)
     return "\n\n".join(parts)
 
 

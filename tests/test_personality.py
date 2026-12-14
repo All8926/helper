@@ -364,6 +364,21 @@ class PersonalityTests(unittest.TestCase):
         aged = self.store.conversation_snapshot(later)
         self.assertEqual([row["text"] for row in aged.messages], [])
 
+    def test_reply_sends_two_examples_and_keeps_the_rest_in_the_library(self):
+        samples = "\n".join(f"<START>\n对方：例子{index}\n小机：回答{index}" for index in range(4))
+        prompt = "人设。\n\n【对话示例】\n" + samples
+        self.store.apply_personalities([{"name": "嘴臭", "prompt": prompt, "previous": "嘴臭"}])
+        self.store.set_personality(ROOM, "嘴臭")
+        self.assertIn("回答3", self.store.prompts()["嘴臭"])
+        provider = Mock(return_value="回答")
+        self.ctx._llm = Mock(chat=provider)
+        self.ctx.llm_for(self.message("问题")).chat("只回眼前这个人", "输入")
+        sent = provider.call_args.args[0]
+        self.assertIn("回答0", sent)
+        self.assertIn("回答1", sent)
+        self.assertNotIn("回答3", sent)
+        self.assertIn("人设", sent)
+
     def test_true_mention_dialogue_uses_persona_context_and_returns_real_at(self):
         self.store.set_personality(ROOM, "嘴臭")
         for index in range(3):
@@ -377,6 +392,8 @@ class PersonalityTests(unittest.TestCase):
         self.assertTrue(system.startswith("你就是嘴臭"))
         self.assertIn("说话短", system)
         self.assertIn("只回眼前这个人", system)
+        self.assertIn("没看见", system)
+        self.assertNotIn("不要写括号", system)
         self.assertNotIn("请用短句", system)
         self.assertEqual([line.split("：", 1)[1] for line in user[0]["content"].splitlines()],
                          ["我今天第0次摸鱼", "我今天第1次摸鱼", "我今天第2次摸鱼"])

@@ -8,9 +8,9 @@ from unittest.mock import Mock, patch
 
 from wxbot_framework.llm import LLMError
 from wxbot_framework.members import MemberStore
-from wxbot_framework.memory import (MemoryStore, MemoryWorker, _client, background_text, build_batches,
+from wxbot_framework.memory import (MemoryStore, MemoryWorker, _client, _payload, background_text, build_batches,
                                     embed_texts, merge_ranked, normalize_memory, normalize_summary_text,
-                                    parse_ops, pending_messages)
+                                    parse_keeper, parse_ops, pending_messages, render_background)
 from wxbot_framework.sdk import Message
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -45,8 +45,30 @@ class MemoryFixture(unittest.TestCase):
 
 
 class PureTests(unittest.TestCase):
-    def test_summary_truncates_at_800_characters(self):
-        self.assertEqual(len(normalize_summary_text({"summary": "啊" * 900})), 800)
+    def test_summary_truncates_at_400_characters(self):
+        self.assertEqual(len(normalize_summary_text({"summary": "啊" * 900})), 400)
+
+    def test_reply_clips_a_stored_summary_at_the_cap(self):
+        text = render_background("啊" * 900, [], [], {})
+        self.assertIn("啊" * 400, text)
+        self.assertNotIn("啊" * 401, text)
+
+    def test_ops_without_summary_do_not_invent_one(self):
+        text, ops = parse_keeper(
+            json.dumps({"ops": []}), known={}, locked_dates=set(), source_ids=[], source_dates={})
+        self.assertIsNone(text)
+        self.assertEqual(ops, [])
+
+    def test_keeper_payload_previews_a_long_diary(self):
+        long = "详" * 900
+        body = json.loads(_payload(
+            [{"id": 1, "sender_id": "a", "speaker": "甲", "bot": False, "day": "2026-10-10", "text": "火锅"}],
+            "旧摘要", [],
+            [{"id": "x", "layer": "archive", "subject": "", "title": "2026-10-10 晚饭", "content": long}]))
+        preview = body["related"][0]["content"]
+        self.assertEqual(len(preview), 400)
+        self.assertTrue(long.startswith(preview))
+        self.assertEqual(body["core"], [])
 
     def test_old_diary_cannot_be_changed_or_removed(self):
         known = {"old": {"id": "old", "layer": "archive", "title": "2026-01-01 旧事", "content": "爬山"}}
@@ -156,11 +178,36 @@ class StoreTests(MemoryFixture):
         worker = MemoryWorker(self.store, config, start=False)
         self.addCleanup(worker.stop)
         client = Mock()
-        client.complete_json.side_effect = ValueError("摘要失败")
+        client.chat.side_effect = ValueError("整理失败")
         with patch("wxbot_framework.memory._client", return_value=client):
             worker.run_room(ROOM)
         self.assertIsNone(self.memory.progress(ROOM)["until_id"])
-        client.chat.assert_not_called()
+        self.assertEqual(client.chat.call_count, 1)
+
+    def test_one_model_call_saves_summary_and_fact(self):
+        for index in range(30):
+            self.say(f"聊天记录第{index}条", sequence=index + 1)
+        config = self.root / "memory.json"
+        config.write_text(json.dumps({
+            "base_url": "https://example.com/v1", "api_key": "secret", "model": "demo",
+            "timeout_seconds": 20, "max_tokens": 200,
+            "embedding": {"base_url": "", "api_key": "", "model": "", "timeout_seconds": 8},
+        }), encoding="utf-8")
+        worker = MemoryWorker(self.store, config, start=False)
+        self.addCleanup(worker.stop)
+        source = self.memory.load_messages(ROOM)[0]["id"]
+        client = Mock()
+        client.chat.return_value = json.dumps({
+            "summary": "还在数第几条",
+            "ops": [{"op": "add", "layer": "core", "subject": AMY, "title": "习惯",
+                     "content": "对方在数第几条", "source_ids": [source]}],
+        }, ensure_ascii=False)
+        with patch("wxbot_framework.memory._client", return_value=client):
+            worker.run_room(ROOM)
+        self.assertEqual(client.chat.call_count, 1)
+        self.assertFalse(client.complete_json.called)
+        self.assertEqual(self.memory.progress(ROOM)["summary"], "还在数第几条")
+        self.assertIn("对方在数第几条", [item["content"] for item in self.memory.list_items(ROOM)])
 
     def test_unconfigured_memory_model_does_not_call_the_chat_model(self):
         worker = MemoryWorker(self.store, self.root / "missing.json", start=False)
