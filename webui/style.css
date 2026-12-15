@@ -352,6 +352,16 @@ td { padding: 16px 20px; vertical-align: middle; border-top: 1px solid var(--tab
 .usage-table th:first-child { width: 22%; }
 .usage-table th:not(:first-child), .usage-table td:not(:first-child) { text-align: right; }
 .usage-table td .count { display: block; margin-left: 0; }
+.usage-table.usage-breakdown { min-width: 840px; }
+.usage-table.usage-breakdown th:first-child { width: 14%; }
+.usage-table.usage-breakdown th:nth-child(2) { width: 10%; }
+.usage-table.usage-breakdown th:nth-child(3) { width: 22%; }
+.usage-table.usage-breakdown th:nth-child(2),
+.usage-table.usage-breakdown td:nth-child(2),
+.usage-table.usage-breakdown th:nth-child(3),
+.usage-table.usage-breakdown td:nth-child(3) { text-align: left; }
+.usage-day-label { margin: 0; font-size: 12px; color: var(--muted); }
+.usage-day-label select { width: 148px; min-height: 34px; margin-top: 0; }
 .settings-section > h2 + .section-description { margin-top: var(--space-1); }
 .scope-section { max-width: 900px; }
 .group-name-list { margin-top: var(--space-5); }

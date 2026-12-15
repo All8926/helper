@@ -345,7 +345,7 @@
     <form id="delay-form" class="settings-section"><h2>文本发送节奏</h2><label class="inline"><input name="enabled" type="checkbox">启用随机等待</label><div class="field-pair three"><label>每组字符数<input name="characters_per_group" type="number" min="1" required></label><label>最短等待（秒）<input name="min_seconds" type="number" step="0.01" min="0" required></label><label>最长等待（秒）<input name="max_seconds" type="number" step="0.01" min="0" required></label></div><div class="form-footer"><span class="save-hint">停止后保存</span><button class="primary" type="submit">保存发送节奏</button></div></form>
   </section>
   <section class="page hidden" id="page-usage" aria-labelledby="usage-heading">
-    <div class="page-heading"><div><h1 id="usage-heading">使用统计</h1><p>计入当前账号的对话、看图和豆包联网搜索。决策模型、记忆模型、语音和生图不计入。</p></div><button id="usage-refresh" class="secondary" type="button">刷新</button></div>
+    <div class="page-heading"><div><h1 id="usage-heading">使用统计</h1><p>今日上限计入对话、看图、联网搜索、记忆和向量。决策模型、语音和生图不计入。</p></div><button id="usage-refresh" class="secondary" type="button">刷新</button></div>
     <form id="usage-form" class="settings-section">
       <h2>今日用量</h2>
       <p id="usage-today" class="usage-today">正在读取…</p>
@@ -357,10 +357,28 @@
       <p class="group-name-hint">两项都按当天、当前账号计算。0 表示这一项不限制。达到任一上限后，没被点名不再主动说话；被艾特、叫到别名或私聊时，回复「今日对话已达上限，我要睡觉了」。</p>
       <div class="form-footer"><span>保存后立即生效</span><button id="usage-save" class="primary" type="submit">保存上限</button></div>
     </form>
-    <section class="settings-section" aria-labelledby="usage-history-heading">
-      <h2 id="usage-history-heading">最近 30 天</h2>
-      <div class="table-container usage-table-wrap"><table class="usage-table"><thead><tr><th scope="col">日期</th><th scope="col">输入 token</th><th scope="col">输出 token</th><th scope="col">合计 token</th><th scope="col">请求次数</th></tr></thead><tbody id="usage-days"><tr><td colspan="5" class="table-empty">正在读取…</td></tr></tbody></table></div>
-    </section>
+    <div class="editor-tabs groups-tabs" role="tablist" aria-label="用量记录">
+      <button type="button" id="usage-tab-days" role="tab" aria-selected="true" aria-controls="usage-panel-days">最近 30 天</button>
+      <button type="button" id="usage-tab-models" role="tab" aria-selected="false" aria-controls="usage-panel-models" tabindex="-1">按模型</button>
+    </div>
+    <div id="usage-panel-days" role="tabpanel" aria-labelledby="usage-tab-days">
+      <section class="settings-section" aria-labelledby="usage-history-heading">
+        <h2 id="usage-history-heading">最近 30 天</h2>
+        <div class="table-container usage-table-wrap"><table class="usage-table"><thead><tr><th scope="col">日期</th><th scope="col">输入 token</th><th scope="col">输出 token</th><th scope="col">合计 token</th><th scope="col">请求次数</th></tr></thead><tbody id="usage-days"><tr><td colspan="5" class="table-empty">正在读取…</td></tr></tbody></table></div>
+      </section>
+    </div>
+    <div id="usage-panel-models" class="hidden" role="tabpanel" aria-labelledby="usage-tab-models">
+      <p class="group-name-hint">同一模型按用途分开，合计高的排在前面。决策模型、语音和生图不出现在这里。</p>
+      <section class="settings-section" aria-labelledby="usage-models-heading">
+        <h2 id="usage-models-heading">每天每种模型</h2>
+        <div class="table-container usage-table-wrap"><table class="usage-table usage-breakdown"><thead><tr><th scope="col">日期</th><th scope="col">用途</th><th scope="col">模型</th><th scope="col">调用次数</th><th scope="col">输入 token</th><th scope="col">输出 token</th><th scope="col">合计 token</th></tr></thead><tbody id="usage-models"><tr><td colspan="7" class="table-empty">正在读取…</td></tr></tbody></table></div>
+      </section>
+      <section class="settings-section" aria-labelledby="usage-calls-heading">
+        <div class="section-heading"><h2 id="usage-calls-heading">每一次调用</h2><label class="usage-day-label" for="usage-call-day">日期<select id="usage-call-day"></select></label></div>
+        <p id="usage-calls-note" class="group-name-hint hidden"></p>
+        <div class="table-container usage-table-wrap"><table class="usage-table usage-breakdown"><thead><tr><th scope="col">时间</th><th scope="col">用途</th><th scope="col">模型</th><th scope="col">输入 token</th><th scope="col">输出 token</th><th scope="col">合计 token</th></tr></thead><tbody id="usage-calls"><tr><td colspan="6" class="table-empty">正在读取…</td></tr></tbody></table></div>
+      </section>
+    </div>
   </section>
   <section class="page hidden" id="page-logs" aria-labelledby="logs-heading">
     <div class="page-heading"><div><h1 id="logs-heading">运行日志</h1></div></div>

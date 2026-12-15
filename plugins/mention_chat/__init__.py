@@ -329,10 +329,21 @@ class Plugin:
         transcript = [{**transcript_line(row, current=row is last_human), "bot": pro.is_bot(row, bot)}
                       for row in chosen]
         label = _TRIGGER.get(trigger, trigger)
-        state = {"trigger": label, "transcript": transcript[-20:]}
+        names = []
+        for alias in self.members.room_aliases(room):
+            if isinstance(alias, str) and alias and alias not in names:
+                names.append(alias)
+        nickname = self.members.group_nickname(self.members.account, room)
+        if isinstance(nickname, str) and nickname and nickname not in names:
+            names.append(nickname)
+        personality_name = self.members.personality(room).name
+        if (isinstance(personality_name, str) and personality_name and personality_name != "默认"
+                and personality_name not in names):
+            names.append(personality_name)
+        state = {"trigger": label, "transcript": transcript[-20:], "names": names}
         if not Decider(ctx.llm.decision, logger=ctx.logger).yes(
-                "speak", pro.SPEAK_QUESTION, pro.SPEAK_CRITERIA, state,
-                threshold=self.members.room_speak_threshold(room)):
+                "speak", pro.SPEAK_QUESTION, (), state,
+                threshold=self.members.room_speak_threshold(room), scale=pro.SPEAK_LEVELS):
             ctx.logger.info("未点名回应 | 群=%s | 触发=%s | 不说 | %.2f秒", room, label, time.perf_counter() - started)
             return
         anchor = self._anchor(room, last)

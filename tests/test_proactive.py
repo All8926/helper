@@ -270,13 +270,13 @@ class PluginTests(unittest.TestCase):
         self.start(speak_threshold=0.8, decision={"enabled": True, "api_key": "decision-key"})
         self.at("今晚吃什么", 1)
         self.say("那明天吃啥", 2)
-        answer = io.BytesIO(json.dumps({"answers": {"speak": {"noul": 0.6}}}).encode())
+        answer = io.BytesIO(json.dumps({"answers": {"speak": {"score": 1.8}}}).encode())
         with patch("wxbot_framework.llm.urlopen", return_value=answer):
             self.plugin._watch_once(now=self.later())
         self.assertEqual(self.spoken, [])
         self.store.room_settings[ROOM]["speak_threshold"] = 0.5
         self.say("那你再说一次", 3)
-        again = io.BytesIO(json.dumps({"answers": {"speak": {"noul": 0.6}}}).encode())
+        again = io.BytesIO(json.dumps({"answers": {"speak": {"score": 1.8}}}).encode())
         with patch("wxbot_framework.llm.urlopen", return_value=again):
             self.plugin._watch_once(now=self.later(20))
         self.assertEqual(len(self.spoken), 1)
@@ -294,7 +294,7 @@ class PluginTests(unittest.TestCase):
         self.start(decision={"enabled": True, "api_key": "decision-key"})
         self.at("今晚吃什么", 1)
         self.say("那明天吃啥", 2)
-        answer = io.BytesIO(json.dumps({"answers": {"speak": {"noul": 0.2}}}).encode())
+        answer = io.BytesIO(json.dumps({"answers": {"speak": {"score": 0}}}).encode())
         with patch("wxbot_framework.llm.urlopen", return_value=answer) as call:
             self.plugin._watch_once(now=self.later())
         state = json.loads(call.call_args.args[0].data)["state"]
@@ -302,9 +302,11 @@ class PluginTests(unittest.TestCase):
         self.assertEqual(state["transcript"][-1]["text"], "那明天吃啥")
         self.assertTrue(state["transcript"][-1]["current"])
         self.assertFalse(any(row["current"] for row in state["transcript"][:-1]))
+        self.assertIsInstance(state["names"], list)
         body = json.loads(call.call_args.args[0].data)
+        self.assertEqual(body["questions"]["speak"]["type"], "score")
+        self.assertEqual(body["questions"]["speak"]["criteria"], list(pro.SPEAK_LEVELS))
         self.assertEqual(body["questions"]["speak"]["instructions"], pro.SPEAK_QUESTION)
-        self.assertEqual(body["questions"]["speak"]["criteria"]["true"], pro.SPEAK_CRITERIA[0])
         self.assertEqual(self.spoken, [])
 
     def test_beat_runs_on_its_interval_and_respects_the_hourly_limit(self):

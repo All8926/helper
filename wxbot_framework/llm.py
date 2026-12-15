@@ -419,6 +419,7 @@ class LLMClient:
         self._options = options
         # 由机器人工作区接上。单独校验配置时没有账本，不记用量。
         self.usage = None
+        self.usage_role = "对话"
 
     @classmethod
     def from_file(cls, path, decision_path=None):
@@ -445,6 +446,7 @@ class LLMClient:
                             "api_key": self.vision["api_key"] or self._api_key,
                             "extra_body": {}, "web_search": None, "vision": None, "decision": None})
         client.usage = self.usage
+        client.usage_role = "看图"
         return client
 
     def _apply_thinking(self, payload, enabled):
@@ -571,7 +573,7 @@ class LLMClient:
         wait = min(60, max(self.timeout, 45)) if self._has_image(user, image) else self.timeout
         return payload, wait
 
-    def _post_json(self, url, payload, timeout, api_key):
+    def _post_json(self, url, payload, timeout, api_key, role=None):
         # 用已经入账的用量判断。这次返回后才计入，所以可能略微超出上限。
         if self.usage is not None:
             reason = self.usage.refusal()
@@ -580,7 +582,7 @@ class LLMClient:
                 raise LLMError(reason)
         result = post_json(url, payload, timeout, api_key)
         if self.usage is not None:
-            self.usage.record(result)
+            self.usage.record(result, self.model, role=role or self.usage_role)
         return result
 
     def chat(self, system, user, tools=(), *, image=None, thinking=True):
@@ -588,12 +590,13 @@ class LLMClient:
         log = logging.getLogger("LLM")
         tools = {tool.name: tool for tool in tools}
         payload, wait = self._base_payload(system, user, image, thinking)
+        role = "看图" if self._has_image(user, image) else None
         if tools:
             payload["tools"] = [tool.spec() for tool in tools.values()]
         rounds, retried = 0, False
         while True:
             try:
-                result = self._post_json(self.endpoint, payload, wait, self._api_key)
+                result = self._post_json(self.endpoint, payload, wait, self._api_key, role)
             except LLMError as error:
                 # 不支持工具的模型会直接报 400，去掉工具再问一次。
                 if error.status == 400 and "tools" in payload and rounds == 0:
@@ -634,9 +637,10 @@ class LLMClient:
             payload["messages"][0]["content"] += _JSON_INSTRUCTION
         elif self.json_mode:
             payload["response_format"] = {"type": "json_object"}
+        role = "看图" if image is not None or self._has_image(user, None) else None
         try:
             for attempt in range(2):
-                result = self._post_json(self.endpoint, payload, wait, self._api_key)
+                result = self._post_json(self.endpoint, payload, wait, self._api_key, role)
                 choice = result["choices"][0]
                 finish = choice.get("finish_reason")
                 message = choice["message"]

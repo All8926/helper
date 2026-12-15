@@ -521,6 +521,24 @@ class DecisionTests(unittest.TestCase):
         with patch("wxbot_framework.llm.urlopen", return_value=self.answer(0.6)):
             self.assertFalse(decider.yes("speak", "该说话吗", ("该说", "不该说"), {}, threshold=0.7))
 
+    def test_four_level_score_is_normalized_before_the_threshold(self):
+        levels = ("不该接", "普通闲聊", "有空着的话头", "是在对机器人说")
+        decider = Decider(self.options)
+
+        def posted(value):
+            return io.BytesIO(json.dumps({"answers": {"speak": {"score": value}}}).encode())
+
+        with patch("wxbot_framework.llm.urlopen", return_value=posted(3.0)) as call:
+            self.assertTrue(decider.yes("speak", "场合", (), {"line": "在吗"}, threshold=1, scale=levels))
+        question = json.loads(call.call_args.args[0].data)["questions"]["speak"]
+        self.assertEqual(question["type"], "score")
+        self.assertEqual(question["criteria"], list(levels))
+        self.assertEqual(question["instructions"], "场合")
+        with patch("wxbot_framework.llm.urlopen", return_value=posted(0)):
+            self.assertFalse(decider.yes("speak", "场合", (), {}, threshold=0.5, scale=levels))
+        with patch("wxbot_framework.llm.urlopen", return_value=posted(0)):
+            self.assertTrue(decider.yes("speak", "场合", (), {}, threshold=0, scale=levels))
+
     def test_configured_url_is_posted_as_is(self):
         url = "https://llm.example.test/compatible-mode/v1/systemone"
         decider = Decider({**self.options, "base_url": url + "/"})

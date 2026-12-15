@@ -1782,9 +1782,65 @@ $('#task-list').onclick=event=>{
     await loadTasks();toast('任务已更新');
   });
 };
-let usageGeneration = 0, usageDirty = false;
+let usageGeneration = 0, usageDirty = false, usageView = null, usageCallDay = '';
 const tokenCount = value => Number(value || 0).toLocaleString('zh-CN');
+const usageTabIds = ['days', 'models'];
+function showUsageTab(name) {
+  for (const id of usageTabIds) {
+    const active = id === name;
+    const tab = $('#usage-tab-' + id);
+    const panel = $('#usage-panel-' + id);
+    tab.setAttribute('aria-selected', String(active));
+    tab.tabIndex = active ? 0 : -1;
+    panel.classList.toggle('hidden', !active);
+  }
+}
+function usageDays(data) {
+  return (Array.isArray(data?.days) ? data.days : []).filter(row => row && typeof row.day === 'string');
+}
+function paintUsageModels(data) {
+  const lines = [];
+  for (const day of usageDays(data)) {
+    const buckets = Array.isArray(day.models) ? day.models : [];
+    for (const bucket of buckets) {
+      lines.push(`<tr><td>${escape(day.day)}</td><td>${escape(bucket.role || '未分类')}</td><td>${escape(bucket.model)}</td><td>${tokenCount(bucket.calls)}</td><td>${tokenCount(bucket.prompt)}</td><td>${tokenCount(bucket.completion)}</td><td>${tokenCount(bucket.total)}</td></tr>`);
+    }
+  }
+  $('#usage-models').innerHTML = lines.join('') || '<tr><td colspan="7" class="table-empty">还没有记录。</td></tr>';
+}
+function paintUsageCalls(data, rebuildSelect = true) {
+  const days = usageDays(data);
+  const select = $('#usage-call-day');
+  const want = usageCallDay || data.today;
+  const chosen = days.some(row => row.day === want) ? want : (days.some(row => row.day === data.today) ? data.today : (days[0] ? days[0].day : ''));
+  usageCallDay = chosen;
+  if (rebuildSelect) {
+    select.innerHTML = days.map(row => `<option value="${escape(row.day)}">${escape(row.day)}</option>`).join('');
+    if (chosen) select.value = chosen;
+  }
+  const day = days.find(row => row.day === chosen);
+  const note = $('#usage-calls-note');
+  const trimmed = !!(day && day.entries_trimmed);
+  note.textContent = trimmed ? '这一天只保留最近 500 次调用。' : '';
+  note.classList.toggle('hidden', !trimmed);
+  const entries = day && Array.isArray(day.entries) ? day.entries : [];
+  $('#usage-calls').innerHTML = entries.length ? entries.map(entry => {
+    const tokens = entry.unreported
+      ? '<td>未返回</td><td>未返回</td><td>未返回</td>'
+      : `<td>${tokenCount(entry.prompt)}</td><td>${tokenCount(entry.completion)}</td><td>${tokenCount(entry.total)}</td>`;
+    return `<tr><td>${escape(entry.at)}</td><td>${escape(entry.role || '未分类')}</td><td>${escape(entry.model)}</td>${tokens}</tr>`;
+  }).join('') : '<tr><td colspan="6" class="table-empty">这一天还没有逐次记录。</td></tr>';
+}
+function clearUsageTables(message) {
+  $('#usage-days').innerHTML = `<tr><td colspan="5" class="table-empty">${message}</td></tr>`;
+  $('#usage-models').innerHTML = `<tr><td colspan="7" class="table-empty">${message}</td></tr>`;
+  $('#usage-calls').innerHTML = `<tr><td colspan="6" class="table-empty">${message}</td></tr>`;
+  $('#usage-call-day').innerHTML = '';
+  $('#usage-calls-note').textContent = '';
+  $('#usage-calls-note').classList.add('hidden');
+}
 function renderUsage(data) {
+  usageView = data;
   const limit = data.limit || 0;
   const callLimit = data.call_limit || 0;
   const notes = [];
@@ -1801,11 +1857,13 @@ function renderUsage(data) {
     $('#usage-limit').value = String(limit);
     $('#usage-call-limit').value = String(callLimit);
   }
-  const rows = Array.isArray(data.days) ? data.days : [];
+  const rows = usageDays(data);
   $('#usage-days').innerHTML = rows.map(row => {
     const missing = row.unreported ? `<span class="count">其中 ${tokenCount(row.unreported)} 次无用量</span>` : '';
     return `<tr><td>${escape(row.day)}</td><td>${tokenCount(row.prompt)}</td><td>${tokenCount(row.completion)}</td><td>${tokenCount(row.total)}</td><td>${tokenCount(row.calls)}${missing}</td></tr>`;
   }).join('') || '<tr><td colspan="5" class="table-empty">还没有记录。</td></tr>';
+  paintUsageModels(data);
+  paintUsageCalls(data);
 }
 async function loadUsage() {
   if (location.hash.slice(1) !== 'usage' || !serviceAvailable) return;
@@ -1816,15 +1874,33 @@ async function loadUsage() {
     renderUsage(data);
   } catch (error) {
     if (generation !== usageGeneration || requested !== robot) return;
+    usageView = null;
     $('#usage-today').textContent = error.message;
     $('#usage-status').textContent = '';
     $('#usage-status').classList.remove('usage-reached');
-    $('#usage-days').innerHTML = '<tr><td colspan="5" class="table-empty">用量没有读出来。</td></tr>';
+    clearUsageTables('用量没有读出来。');
   }
 }
 $('#usage-limit').addEventListener('input', () => { usageDirty = true; });
 $('#usage-call-limit').addEventListener('input', () => { usageDirty = true; });
 $('#usage-refresh').onclick = () => { usageDirty = false; loadUsage(); };
+$('#usage-call-day').onchange = () => {
+  usageCallDay = $('#usage-call-day').value;
+  if (usageView) paintUsageCalls(usageView, false);
+};
+for (const id of usageTabIds) {
+  const tab = $('#usage-tab-' + id);
+  tab.onclick = () => showUsageTab(id);
+  tab.onkeydown = event => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const index = usageTabIds.indexOf(id);
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? usageTabIds.length - 1 : event.key === 'ArrowLeft' ? index - 1 : index + 1;
+    const target = usageTabIds[(next + usageTabIds.length) % usageTabIds.length];
+    showUsageTab(target);
+    $('#usage-tab-' + target).focus();
+  };
+}
 function wholeLimit(value) {
   const number = Number(value);
   return Number.isInteger(number) && number >= 0 && number <= 100000000 ? number : null;
@@ -1856,9 +1932,9 @@ async function switchRobot(identifier){
   resetContacts();
   resetComposer();
   taskRows=[];taskActions=[];taskActionSignature='';taskGeneration++;resetTaskForm();renderTasks();
-  usageDirty=false;usageGeneration++;
+  usageDirty=false;usageGeneration++;usageView=null;usageCallDay='';
   $('#usage-today').textContent='正在读取…';$('#usage-status').textContent='';$('#usage-status').classList.remove('usage-reached');
-  $('#usage-days').innerHTML='<tr><td colspan="5" class="table-empty">正在读取…</td></tr>';
+  clearUsageTables('正在读取…');
   messageGeneration++;messages=[];messageCursor=0;messageStream='';messageError='';$('#message-search').value='';messageSignature='';renderMessages();
   robot=identifier;sessionStorage.setItem('helper-robot',robot);
   $('#robot-select').value=robot;

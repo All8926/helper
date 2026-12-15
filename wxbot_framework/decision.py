@@ -1,5 +1,6 @@
-"""决策模型：只回答程序里的是非题，例如现在该不该说话、这句要不要念出来。
+"""决策模型：回答程序里的是非题，例如现在该不该说话、这句要不要念出来。
 
+说话也可以按场合打分。分数先换成 0–1，再和门槛比。
 没配置或调用失败时，按页面上为每种决策配置的概率随机给出是或否。"""
 from __future__ import annotations
 
@@ -75,48 +76,80 @@ def public_decision(raw):
     return shown
 
 
+def _normalized_score(value, level_count):
+    """原分落在各档之内时，返回除好的概率和原分。"""
+    span = level_count - 1
+    if span < 1 or type(value) is bool or type(value) not in (int, float) or not math.isfinite(value):
+        return None
+    if not 0 <= value <= span:
+        return None
+    raw = float(value)
+    probability = raw / span
+    if probability < 0:
+        probability = 0.0
+    elif probability > 1:
+        probability = 1.0
+    return probability, raw
+
+
 class Decider:
     def __init__(self, options, *, logger=None):
         self.options = normalize_decision(options)
         self.logger = logger or logging.getLogger("Decision")
 
-    def yes(self, name, instructions, criteria, state, *, threshold=0.5):
-        """问一道是非题。返回 True 表示“是”。"""
+    def yes(self, name, instructions, criteria, state, *, threshold=0.5, scale=()):
+        """问一道是非题。scale 非空时改成打分，归一化后再和门槛比。返回 True 表示“是”。"""
         if name not in DECISIONS:
             raise ValueError("未知的决策名称")
-        probability = self._ask(name, instructions, criteria, state)
-        if probability is None:
+        outcome = self._ask(name, instructions, criteria, state, scale)
+        if outcome is None:
             chance = self.options["fallback"][name]
             answer = random.random() < chance
             self.logger.info("决策 | %s | 决策模型不可用，按 %.0f%% 概率随机：%s",
                              name, chance * 100, "是" if answer else "否")
             return answer
+        if scale:
+            probability, raw = outcome
+            answer = probability >= threshold
+            self.logger.info("决策 | %s | 概率 %.2f | 原分 %.2f | 阈值 %.2f | %s",
+                             name, probability, raw, threshold, "是" if answer else "否")
+            return answer
+        probability = outcome
         answer = probability >= threshold
         self.logger.info("决策 | %s | 概率 %.2f | 阈值 %.2f | %s", name, probability, threshold,
                          "是" if answer else "否")
         return answer
 
-    def _ask(self, name, instructions, criteria, state):
-        """返回 0–1 的概率。未启用或失败时返回 None。"""
+    def _ask(self, name, instructions, criteria, state, scale=()):
+        """返回 0–1 的概率。分数题返回 (概率, 原分)。未启用或失败时返回 None。"""
         if not self.options["enabled"]:
             return None
         encoded = json.dumps(state, ensure_ascii=False)
         # 带聊天记录的决策保持每一条原文。没有记录、又长过上限时，只留末尾。
         if len(encoded) > STATE_LIMIT and not (isinstance(state, dict) and isinstance(state.get("transcript"), list)):
             state = {"context": encoded[-STATE_LIMIT:]}
-        body = {"model": self.options["model"], "state": state,
-                "questions": {name: {"type": "noul", "instructions": instructions,
-                                     "criteria": {"true": criteria[0], "false": criteria[1]}}}}
+        if scale:
+            question = {"type": "score", "instructions": instructions, "criteria": list(scale)}
+        else:
+            question = {"type": "noul", "instructions": instructions,
+                        "criteria": {"true": criteria[0], "false": criteria[1]}}
+        body = {"model": self.options["model"], "state": state, "questions": {name: question}}
         try:
             result = post_json(self.options["base_url"], body, self.options["timeout_seconds"],
                                self.options["api_key"], label="决策模型")
-            value = result["answers"][name]["noul"]
+            value = result["answers"][name]["score" if scale else "noul"]
         except LLMError as error:
             self.logger.warning("决策 | %s | %s", name, error)
             return None
         except (TypeError, KeyError):
             self.logger.warning("决策 | %s | 决策模型响应格式不正确", name)
             return None
+        if scale:
+            scored = _normalized_score(value, len(scale))
+            if scored is None:
+                self.logger.warning("决策 | %s | 决策模型返回的概率无效", name)
+                return None
+            return scored
         if type(value) is bool or type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 1:
             self.logger.warning("决策 | %s | 决策模型返回的概率无效", name)
             return None

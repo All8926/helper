@@ -519,10 +519,24 @@ def _read_vectors(result, expected):
     return vectors
 
 
-def embed_texts(options, texts):
+def _usage_book(members):
+    from .token_usage import open_usage
+    return open_usage(members.config_file.parent / ".runtime" / "token_usage.json")
+
+
+def embed_texts(options, texts, usage=None):
     """把文本发给配置里的完整向量地址。地址原样使用，失败由调用方退回关键词。"""
     block = options["embedding"]
     texts = list(texts)
+
+    def note(result):
+        if usage is not None:
+            usage.record(result, block["model"], role="向量")
+
+    if usage is not None:
+        reason = usage.refusal()
+        if reason:
+            raise LLMError(reason)
     if _multimodal_embedding(block["base_url"], block["model"]):
         # 多模态接口把整段 input 合成一条向量，所以每段文字单独请求。
         vectors = []
@@ -532,10 +546,12 @@ def embed_texts(options, texts):
                 "instructions": "Target_modality: text.\nInstruction: Represent the text for semantic retrieval of chat memories.\nQuery:",
                 "input": [{"type": "text", "text": text}],
             }, block["timeout_seconds"], block["api_key"], label="向量")
+            note(result)
             vectors.extend(_read_vectors(result, 1))
         return vectors
     result = post_json(block["base_url"], {"model": block["model"], "input": texts}, block["timeout_seconds"],
                        block["api_key"], label="向量")
+    note(result)
     return _read_vectors(result, len(texts))
 
 
@@ -869,7 +885,7 @@ def background_text(members, room, speaker_ids, query, config_path=None):
         options = load_memory_config(config_path)
         if query.strip() and embedding_ready(options):
             try:
-                found = embed_texts(options, [query[-QUERY_CHARS:]])
+                found = embed_texts(options, [query[-QUERY_CHARS:]], usage=_usage_book(members))
                 vector = [item for item in store.search_vector(room, found[0], options["embedding"]["model"], 8)
                           if item["id"] in {row["id"] for row in pool}]
             except (LLMError, ValueError, OSError):
@@ -896,19 +912,22 @@ class _SearchTool:
                 "query": {"type": "string", "description": "关键词"}}, "required": ["query"]}}}
 
 
-def _client(options):
+def _client(options, usage=None):
     from .llm import LLMClient
-    return LLMClient({"base_url": options["base_url"], "api_key": options["api_key"], "model": options["model"],
-                      "timeout_seconds": options["timeout_seconds"], "max_tokens": options["max_tokens"],
-                      "json_mode": True, "as_endpoint": True, "extra_body": {}, "web_search": None,
-                      "vision": None, "decision": None})
+    client = LLMClient({"base_url": options["base_url"], "api_key": options["api_key"], "model": options["model"],
+                        "timeout_seconds": options["timeout_seconds"], "max_tokens": options["max_tokens"],
+                        "json_mode": True, "as_endpoint": True, "extra_body": {}, "web_search": None,
+                        "vision": None, "decision": None})
+    client.usage = usage
+    client.usage_role = "记忆"
+    return client
 
 
-def _vectors_for(options, texts):
+def _vectors_for(options, texts, usage=None):
     if not texts or not embedding_ready(options):
         return {}
     try:
-        vectors = embed_texts(options, texts)
+        vectors = embed_texts(options, texts, usage=usage)
     except (LLMError, ValueError, OSError):
         logging.getLogger("Memory").warning("写入记忆时向量失败，条目先不带向量")
         return {}
@@ -977,7 +996,8 @@ class MemoryWorker:
             prepared = self.store.prepare(room)
             if prepared is None:
                 return
-            client = _client(options)
+            book = _usage_book(self.members)
+            client = _client(options, book)
             core = [item for item in prepared["items"] if item["layer"] == "core"]
             tool = _SearchTool(lambda args: json.dumps([
                 _public_item(item) for item in self.store.search_keyword(room, str(args.get("query") or ""), 8)
@@ -1000,7 +1020,7 @@ class MemoryWorker:
                     old = known.get(op["id"])
                     if old:
                         texts.append((op["title"] or old["title"]) + "\n" + (op["content"] or old["content"]))
-            vectors = _vectors_for(options, texts)
+            vectors = _vectors_for(options, texts, book)
             saved = self.store.commit(room, ops, summary, prepared["batch"][-1], prepared["generation"], vectors)
             if not saved:
                 self.logger.info("会话已清空或跨天，这批记忆没有写入")

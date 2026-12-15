@@ -88,7 +88,7 @@ def _search_doubao(settings, llm, query):
     result = post_json(endpoint, body, max(settings["timeout_seconds"], 15),
                        settings["api_key"] or llm.api_key, label="联网搜索")
     if usage is not None:
-        usage.record(result)
+        usage.record(result, llm.model, role="联网搜索")
     try:
         message = result["choices"][0]["message"]
     except (TypeError, KeyError, IndexError):
