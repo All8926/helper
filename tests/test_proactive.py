@@ -307,6 +307,10 @@ class PluginTests(unittest.TestCase):
         self.assertEqual(body["questions"]["speak"]["type"], "score")
         self.assertEqual(body["questions"]["speak"]["criteria"], list(pro.SPEAK_LEVELS))
         self.assertEqual(body["questions"]["speak"]["instructions"], pro.SPEAK_QUESTION)
+        posted = json.dumps(body["questions"], ensure_ascii=False)
+        self.assertNotIn("活跃", posted)
+        self.assertNotIn("门槛", posted)
+        self.assertNotIn("threshold", json.dumps(body))
         self.assertEqual(self.spoken, [])
 
     def test_beat_runs_on_its_interval_and_respects_the_hourly_limit(self):
