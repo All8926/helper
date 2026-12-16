@@ -188,28 +188,45 @@ def _append_turn(turns, role, content):
     turns.append({"role": role, "content": content})
 
 
-def _vision_ids(rows, *, budget, skip_paths):
-    chosen = []
-    for row in reversed(rows):
-        if row.get("kind") != "image" or row.get("bot") or row.get("bot_generated"):
+def _is_bot_row(row, bot_id=""):
+    return bool(row.get("bot") or row.get("bot_generated") or (bot_id and row.get("sender_id") == bot_id))
+
+
+def _vision_ids(rows, *, budget, skip_paths, bot_id="", force_paths=()):
+    """原图只留给上次回复之后的新图，以及这次引用的图。更早的图只留占位。"""
+    if budget <= 0:
+        return set()
+    skip = {path for path in skip_paths if path}
+    force = {path for path in force_paths if path and path not in skip}
+    last_bot = -1
+    for index, row in enumerate(rows):
+        if _is_bot_row(row, bot_id):
+            last_bot = index
+    ranked = []
+    for index, row in enumerate(rows):
+        if row.get("kind") != "image" or _is_bot_row(row, bot_id):
             continue
         path = usable_image_path(row)
-        if not path or path in skip_paths:
+        if not path or path in skip:
             continue
-        chosen.append(id(row))
+        if index > last_bot or path in force:
+            ranked.append((index, id(row), path in force))
+    chosen = []
+    for _index, row_id, _forced in sorted(ranked, key=lambda item: (not item[2], -item[0])):
+        chosen.append(row_id)
         if len(chosen) >= budget:
             break
     return set(chosen)
 
 
-def history_turns(rows, *, private=False, bot_id="", vision=False, skip_paths=(), reserve=0):
+def history_turns(rows, *, private=False, bot_id="", vision=False, skip_paths=(), reserve=0, force_paths=()):
     """把历史记录拆成真实的 user/assistant 对话轮次，连续同角色合并。"""
-    skip = {path for path in skip_paths if path}
     budget = max(0, IMAGE_SLOTS - reserve)
-    shown = _vision_ids(rows, budget=budget, skip_paths=skip) if vision else set()
+    shown = _vision_ids(rows, budget=budget, skip_paths=skip_paths, bot_id=bot_id,
+                        force_paths=force_paths) if vision else set()
     turns = []
     for row in rows:
-        is_bot = bool(row.get("bot") or row.get("bot_generated") or (bot_id and row.get("sender_id") == bot_id))
+        is_bot = _is_bot_row(row, bot_id)
         if row.get("kind") == "image":
             if is_bot:
                 _append_turn(turns, "assistant", IMAGE_MARK)
@@ -336,7 +353,7 @@ class Dialogue:
         already = bool(quoted_path and any(usable_image_path(row) == quoted_path for row in rows))
         reserve = 1 if vision and quoted_path and not already else 0
         turns = history_turns(rows, private=private, vision=vision, skip_paths=(quoted_path,) if reserve else (),
-                              reserve=reserve)
+                              reserve=reserve, force_paths=() if reserve or not quoted_path else (quoted_path,))
         moment = datetime.now(BEIJING).strftime("%H:%M")
         current = transcript_text(strip_at_labels(snapshot.current))
         speaker = snapshot.speaker_name or ("对方" if private else "群友")

@@ -496,6 +496,32 @@ class PluginTests(unittest.TestCase):
         self.assertIn(vision_data_url(red), self.looked)
         self.assertNotIn("view_image", self.tools)
 
+    def test_answered_image_is_not_uploaded_again_unless_quoted(self):
+        self.start(unnamed=False)
+        self._look()
+        old, fresh = self._png("old.png", "red"), self._png("new.png", "blue")
+        self._picture(old, identifier="81", sequence=1)
+        self.at("先看这张", 2)
+        self.assertIn(vision_data_url(old), self.looked)
+        self.looked.clear()
+        self.at("然后呢", 3)
+        self.assertEqual(self.looked, [])
+        self.assertIn("[图片]", self._flat(self.payloads[-1]))
+        self.assertNotIn(vision_data_url(old), self._flat(self.payloads[-1]))
+        self._picture(fresh, identifier="82", sequence=4)
+        self.at("新的呢", 5)
+        self.assertIn(vision_data_url(fresh), self.looked)
+        self.assertNotIn(vision_data_url(old), self.looked)
+        self.looked.clear()
+        asked = Message("再看旧的", ROOM, sender_id=CAT, is_group=True, session_id="test", sequence=6, type=49,
+                        data={"app_type": 57, "is_at_self": True, "at_members": (ROBOT,), "quoted_message_id": "81",
+                              "quoted_message": {"author": "小猫", "kind": "image", "text": "[图片]",
+                                                 "available": True, "truncated": False}})
+        self.store.record(asked)
+        self.plugin.on_message(asked, self.ctx)
+        self.assertIn(vision_data_url(old), self.looked)
+        self.assertNotIn(vision_data_url(fresh), self.looked)
+
     def test_quoted_image_is_attached_and_a_missing_quote_adds_none(self):
         self.start(unnamed=False)
         self._look()
