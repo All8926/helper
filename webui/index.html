@@ -369,14 +369,14 @@
     </div>
     <div id="usage-panel-models" class="hidden" role="tabpanel" aria-labelledby="usage-tab-models">
       <p class="group-name-hint">同一模型按用途分开，合计高的排在前面。决策模型、语音和生图不出现在这里。</p>
-      <section class="settings-section" aria-labelledby="usage-models-heading">
-        <h2 id="usage-models-heading">每天每种模型</h2>
-        <div class="table-container usage-table-wrap"><table class="usage-table usage-breakdown"><thead><tr><th scope="col">日期</th><th scope="col">用途</th><th scope="col">模型</th><th scope="col">调用次数</th><th scope="col">输入 token</th><th scope="col">输出 token</th><th scope="col">合计 token</th></tr></thead><tbody id="usage-models"><tr><td colspan="7" class="table-empty">正在读取…</td></tr></tbody></table></div>
+      <section class="settings-section usage-board" aria-labelledby="usage-models-heading">
+        <div class="section-heading"><h2 id="usage-models-heading">每天每种模型</h2><label class="usage-day-label" for="usage-call-day">日期<select id="usage-call-day"></select></label></div>
+        <div id="usage-models" class="usage-ledger"><p class="usage-empty">正在读取…</p></div>
       </section>
-      <section class="settings-section" aria-labelledby="usage-calls-heading">
-        <div class="section-heading"><h2 id="usage-calls-heading">每一次调用</h2><label class="usage-day-label" for="usage-call-day">日期<select id="usage-call-day"></select></label></div>
+      <section class="settings-section usage-board" aria-labelledby="usage-calls-heading">
+        <h2 id="usage-calls-heading">每一次调用</h2>
         <p id="usage-calls-note" class="group-name-hint hidden"></p>
-        <div class="table-container usage-table-wrap"><table class="usage-table usage-breakdown"><thead><tr><th scope="col">时间</th><th scope="col">用途</th><th scope="col">模型</th><th scope="col">输入 token</th><th scope="col">输出 token</th><th scope="col">合计 token</th></tr></thead><tbody id="usage-calls"><tr><td colspan="6" class="table-empty">正在读取…</td></tr></tbody></table></div>
+        <ul id="usage-calls" class="usage-rows usage-calls"><li class="usage-empty">正在读取…</li></ul>
       </section>
     </div>
   </section>

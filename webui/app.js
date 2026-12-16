@@ -1798,43 +1798,69 @@ function showUsageTab(name) {
 function usageDays(data) {
   return (Array.isArray(data?.days) ? data.days : []).filter(row => row && typeof row.day === 'string');
 }
-function paintUsageModels(data) {
-  const lines = [];
-  for (const day of usageDays(data)) {
-    const buckets = Array.isArray(day.models) ? day.models : [];
-    for (const bucket of buckets) {
-      lines.push(`<tr><td>${escape(day.day)}</td><td>${escape(bucket.role || '未分类')}</td><td>${escape(bucket.model)}</td><td>${tokenCount(bucket.calls)}</td><td>${tokenCount(bucket.prompt)}</td><td>${tokenCount(bucket.completion)}</td><td>${tokenCount(bucket.total)}</td></tr>`);
-    }
-  }
-  $('#usage-models').innerHTML = lines.join('') || '<tr><td colspan="7" class="table-empty">还没有记录。</td></tr>';
+function usageRoleChip(role) {
+  const name = role || '未分类';
+  return `<span class="usage-role" data-role="${escape(name)}">${escape(name)}</span>`;
 }
-function paintUsageCalls(data, rebuildSelect = true) {
+function usageModelName(model) {
+  const name = model || '未知模型';
+  const text = escape(name);
+  return `<span class="usage-model" title="${text}">${text}</span>`;
+}
+function usageMetrics(pairs) {
+  const body = pairs.map(([label, value]) => `<div><dt>${label}</dt><dd>${tokenCount(value)}</dd></div>`).join('');
+  return `<dl class="usage-metrics">${body}</dl>`;
+}
+function usageSelection(data) {
   const days = usageDays(data);
-  const select = $('#usage-call-day');
   const want = usageCallDay || data.today;
   const chosen = days.some(row => row.day === want) ? want : (days.some(row => row.day === data.today) ? data.today : (days[0] ? days[0].day : ''));
   usageCallDay = chosen;
+  return { days, chosen, day: days.find(row => row.day === chosen) };
+}
+function paintUsageModels(data) {
+  const { chosen, day } = usageSelection(data);
+  const buckets = day && Array.isArray(day.models) ? day.models : [];
+  if (!chosen) {
+    $('#usage-models').innerHTML = '<p class="usage-empty">还没有记录。</p>';
+    return;
+  }
+  if (!buckets.length) {
+    $('#usage-models').innerHTML = '<p class="usage-empty">这一天还没有按模型的记录。</p>';
+    return;
+  }
+  const rows = buckets.map(bucket => {
+    const note = bucket.unreported > 0 ? `<span class="count">其中 ${tokenCount(bucket.unreported)} 次无用量</span>` : '';
+    const metrics = usageMetrics([['调用', bucket.calls], ['输入', bucket.prompt], ['输出', bucket.completion], ['合计', bucket.total]]);
+    return `<li class="usage-row"><div class="usage-identity">${usageRoleChip(bucket.role)}<span class="usage-id-text">${usageModelName(bucket.model)}${note}</span></div>${metrics}</li>`;
+  }).join('');
+  const missing = day.unreported > 0 ? ` · 其中 ${tokenCount(day.unreported)} 次无用量` : '';
+  const summary = `${tokenCount(buckets.length)} 种 · ${tokenCount(day.calls)} 次 · 合计 ${tokenCount(day.total)}${missing}`;
+  $('#usage-models').innerHTML = `<section class="usage-day"><header class="usage-day-head"><p>${summary}</p></header><ul class="usage-rows">${rows}</ul></section>`;
+}
+function paintUsageCalls(data, rebuildSelect = true) {
+  const { days, chosen, day } = usageSelection(data);
+  const select = $('#usage-call-day');
   if (rebuildSelect) {
     select.innerHTML = days.map(row => `<option value="${escape(row.day)}">${escape(row.day)}</option>`).join('');
     if (chosen) select.value = chosen;
   }
-  const day = days.find(row => row.day === chosen);
   const note = $('#usage-calls-note');
   const trimmed = !!(day && day.entries_trimmed);
   note.textContent = trimmed ? '这一天只保留最近 500 次调用。' : '';
   note.classList.toggle('hidden', !trimmed);
   const entries = day && Array.isArray(day.entries) ? day.entries : [];
   $('#usage-calls').innerHTML = entries.length ? entries.map(entry => {
-    const tokens = entry.unreported
-      ? '<td>未返回</td><td>未返回</td><td>未返回</td>'
-      : `<td>${tokenCount(entry.prompt)}</td><td>${tokenCount(entry.completion)}</td><td>${tokenCount(entry.total)}</td>`;
-    return `<tr><td>${escape(entry.at)}</td><td>${escape(entry.role || '未分类')}</td><td>${escape(entry.model)}</td>${tokens}</tr>`;
-  }).join('') : '<tr><td colspan="6" class="table-empty">这一天还没有逐次记录。</td></tr>';
+    const figures = entry.unreported
+      ? '<p class="usage-missing">未返回用量</p>'
+      : usageMetrics([['输入', entry.prompt], ['输出', entry.completion], ['合计', entry.total]]);
+    return `<li class="usage-row"><div class="usage-identity"><time class="usage-time">${escape(entry.at)}</time>${usageRoleChip(entry.role)}${usageModelName(entry.model)}</div>${figures}</li>`;
+  }).join('') : '<li class="usage-empty">这一天还没有逐次记录。</li>';
 }
 function clearUsageTables(message) {
   $('#usage-days').innerHTML = `<tr><td colspan="5" class="table-empty">${message}</td></tr>`;
-  $('#usage-models').innerHTML = `<tr><td colspan="7" class="table-empty">${message}</td></tr>`;
-  $('#usage-calls').innerHTML = `<tr><td colspan="6" class="table-empty">${message}</td></tr>`;
+  $('#usage-models').innerHTML = `<p class="usage-empty">${message}</p>`;
+  $('#usage-calls').innerHTML = `<li class="usage-empty">${message}</li>`;
   $('#usage-call-day').innerHTML = '';
   $('#usage-calls-note').textContent = '';
   $('#usage-calls-note').classList.add('hidden');
@@ -1886,7 +1912,10 @@ $('#usage-call-limit').addEventListener('input', () => { usageDirty = true; });
 $('#usage-refresh').onclick = () => { usageDirty = false; loadUsage(); };
 $('#usage-call-day').onchange = () => {
   usageCallDay = $('#usage-call-day').value;
-  if (usageView) paintUsageCalls(usageView, false);
+  if (usageView) {
+    paintUsageModels(usageView);
+    paintUsageCalls(usageView, false);
+  }
 };
 for (const id of usageTabIds) {
   const tab = $('#usage-tab-' + id);
