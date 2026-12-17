@@ -1,0 +1,12 @@
+{
+  "api": "v1",
+  "default_enabled": true,
+  "description": "战力查询：/战力查询 英雄名 [区]，查金标银标铜标最低战力地区",
+  "requires": [
+    "text.receive",
+    "text.send"
+  ],
+  "message_types": [
+    1
+  ]
+}

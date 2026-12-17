@@ -41,6 +41,7 @@ let sendChatsAttempted = false;
 let taskRows=[], taskActions=[], taskActionSignature='', taskGeneration=0, taskLoading=false, taskLastFetch=0, taskSignature='';
 let groupNameDraft = new Map(), discoveredGroups = [];
 let behaviorRoom = '', behaviorDraft = new Map(), behaviorDirty = false, behaviorMembers = [], memberPickGeneration = 0, membersExpanded = false, memberListRoom = '';
+let heroPowerDirty = false;
 let personalityItems = [], personalityDirty = false;
 let voiceLibraryItems = [], voiceLibraryDirty = false;
 let contactData=null, contactGeneration=0, contactLoading=false, contactError='', contactIdentity='', contactDetail='', contactPage=0, contactSignature='';
@@ -50,7 +51,7 @@ const accountKey = row => row.pid + ':' + row.wxid;
 const activeStates = ['starting','running','stopping'];
 const profileLabel = row => loggedAccounts.find(account=>account.wxid===row?.account)?.name || row?.account || (row?.id==='default'?'默认配置':row?.name) || '当前账号';
 const pages = {overview:'运行概览', plugins:'插件管理', groups:'群聊与会话', private:'私聊对话', tasks:'定时任务', contacts:'联系人', moments:'朋友圈', articles:'公众号文章', models:'模型与语音', usage:'使用统计', logs:'运行日志'};
-const pluginNames = {anti_recall_local:['本机防撤回'], anti_recall:['文字防撤回'], anti_recall_image:['图片防撤回'], anti_recall_file:['文件防撤回'], anti_recall_voice:['语音防撤回'], image_gallery:['图库图片'], image_generation:['AI 生图'], wechat_update_guard:['微信更新保护'], picture_idiom:['看图猜成语'], idiom_chain:['成语接龙'], chat_summary:['聊天总结'], mention_chat:['艾特对话'], private_chat:['私聊对话'], voice_reply:['语音回复'], group_notice:['进退群提醒'], member_identity:['群内昵称绑定'], personality:['切换人格'], friend_auto_accept:['自动通过好友'], chat_records:['聊天记录管理'], id_responder:['会话 ID 查询'], echo:['文字回声']};
+const pluginNames = {anti_recall_local:['本机防撤回'], anti_recall:['文字防撤回'], anti_recall_image:['图片防撤回'], anti_recall_file:['文件防撤回'], anti_recall_voice:['语音防撤回'], image_gallery:['图库图片'], image_generation:['AI 生图'], wechat_update_guard:['微信更新保护'], picture_idiom:['看图猜成语'], idiom_chain:['成语接龙'], chat_summary:['聊天总结'], mention_chat:['艾特对话'], private_chat:['私聊对话'], voice_reply:['语音回复'], group_notice:['进退群提醒'], member_identity:['群内昵称绑定'], personality:['切换人格'], friend_auto_accept:['自动通过好友'], chat_records:['聊天记录管理'], id_responder:['会话 ID 查询'], echo:['文字回声'], hero_power:['战力查询']};
 const escape = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
 async function api(path, body, identifier = robot) {
@@ -121,7 +122,9 @@ function renderState() {
   $('#discover-chats').disabled=busy||unavailable||!state||!activeStates.includes(state.state);
   renderRobotOptions();renderAccounts();renderMessages();
   const running=!!state&&activeStates.includes(state.state);
-  document.querySelectorAll('form:not(#send-form):not(#friend-add-form):not(#plugin-form):not(#moments-form):not(#articles-form):not(#task-form):not(#behavior-form):not(#personality-form):not(#voice-library-form):not(#private-chat-form):not(#usage-form) .primary').forEach(node=>node.disabled=unavailable||!state||running||busy);
+  document.querySelectorAll('form:not(#send-form):not(#friend-add-form):not(#plugin-form):not(#moments-form):not(#articles-form):not(#task-form):not(#behavior-form):not(#personality-form):not(#voice-library-form):not(#private-chat-form):not(#usage-form):not(#hero-power-form) .primary').forEach(node=>node.disabled=unavailable||!state||running||busy);
+  const heroPowerSave = $('#hero-power-form .primary');
+  if (heroPowerSave) heroPowerSave.disabled = unavailable || busy;
   $('#usage-save').disabled=unavailable||busy;
   $('#usage-refresh').disabled=unavailable||busy;
   for (const id of ['save-behavior', 'save-personalities', 'save-voice-library', 'save-private-chat']) $('#'+id).disabled=unavailable||!state||busy;
@@ -138,6 +141,7 @@ function renderState() {
   }
   renderPlugins();
   renderPluginEditor();
+  renderHeroPower();
 }
 function renderPlugins() {
   if (!state) { pluginSignature=''; $('#plugin-list').innerHTML='<tr><td colspan="4" class="table-empty">正在读取插件列表…</td></tr>'; return; }
@@ -294,6 +298,7 @@ async function loadConfig() {
   fill($('#delay-form'), config.text_send_delay);
   syncRoomBehavior();
   renderPrivateChat();
+  renderHeroPower();
 }
 const lines = value => [...new Set(value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean))];
 function defaultPrivatePerson(id) {
@@ -999,6 +1004,42 @@ $('#account-list').onclick=event=>{
     if(!account.robot_id)return;
     action(async()=>{await api('stop',{},account.robot_id);await loadRobots();await loadAccounts();toast('正在停止，等待连接清理完成');});
   } else action(()=>launchAccounts([account]));
+};
+function renderHeroPower() {
+  const form = $('#hero-power-form');
+  if (!form) return;
+  const present = !!(state && state.plugins.some(plugin => plugin.name === 'hero_power'));
+  form.classList.toggle('hidden', !present);
+  if (!present || !config || heroPowerDirty) return;
+  const options = config.plugins?.hero_power || {};
+  $('#hero-power-enabled').checked = options.enabled !== false;
+  $('#hero-power-limit').value = Number.isInteger(options.daily_limit) ? options.daily_limit : 10;
+}
+function wholeHeroLimit(value) {
+  const number = Number(value);
+  return Number.isInteger(number) && number >= 1 && number <= 200 ? number : null;
+}
+$('#hero-power-form').addEventListener('input', () => { heroPowerDirty = true; });
+$('#hero-power-form').onsubmit = event => {
+  event.preventDefault();
+  const limit = wholeHeroLimit($('#hero-power-limit').value);
+  if (limit === null) { toast('每人每天可用次数应为 1 到 200 的整数', true); return; }
+  const options = {...(config?.plugins?.hero_power || {}), enabled: $('#hero-power-enabled').checked, daily_limit: limit};
+  action(async () => {
+    await api('plugin', {name: 'hero_power', action: 'configure', options});
+    let message = '已保存，下次启动后生效';
+    if (state && (state.state === 'starting' || state.state === 'running')) {
+      try {
+        await api('plugin', {name: 'hero_power', action: 'reload'});
+        message = '战力查询已保存';
+      } catch (error) {
+        if (error.status !== 409) throw error;
+      }
+    }
+    heroPowerDirty = false;
+    await loadConfig();
+    toast(message);
+  });
 };
 $('#plugin-search').oninput = renderPlugins;
 $('#plugin-list').onclick = e => {
@@ -1970,7 +2011,7 @@ async function switchRobot(identifier){
   state=null;config=null;logs=[];logCursor=0;selectedPlugin='';renderLogs();
   renderState();renderAccounts();
   groupNameDraft=new Map(); discoveredGroups=[]; $('#group-ids').value=''; renderGroupNames(); renderDiscoveredGroups();
-  behaviorRoom=''; behaviorDraft=new Map(); behaviorDirty=false; personalityDirty=false; voiceLibraryDirty=false; behaviorMembers=[]; membersExpanded=false; memberListRoom='';
+  behaviorRoom=''; behaviorDraft=new Map(); behaviorDirty=false; heroPowerDirty=false; personalityDirty=false; voiceLibraryDirty=false; behaviorMembers=[]; membersExpanded=false; memberListRoom='';
   await loadConfig();await poll();navigate();
 }
 $('#robot-select').onchange=event=>{

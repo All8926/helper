@@ -60,6 +60,13 @@
   </section>
   <section class="page hidden" id="page-plugins" aria-labelledby="plugins-heading">
     <div class="page-heading"><div><h1 id="plugins-heading">插件管理</h1><p>这里的启用和配置对当前账号生效。单个群可以在「群聊与会话 → 群设置」里关掉功能；进退群提醒还可以按群改文案。</p></div><label class="search"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5"/><path d="m12 12 4.5 4.5"/></svg><input id="plugin-search" placeholder="搜索插件" aria-label="搜索插件"></label></div>
+    <form id="hero-power-form" class="settings-section hidden" aria-labelledby="hero-power-heading">
+      <h2 id="hero-power-heading">战力查询</h2>
+      <label class="inline" for="hero-power-enabled"><input id="hero-power-enabled" type="checkbox" checked>启用</label>
+      <label for="hero-power-limit">每人每天可用次数<input id="hero-power-limit" type="number" min="1" max="200" step="1" value="10" required></label>
+      <p class="group-name-hint">所有人可用。关闭后指令没有回复。每人每天默认 10 次，查询失败不计数。</p>
+      <div class="form-footer"><span>保存后写入当前账号</span><button class="primary" type="submit">保存战力查询</button></div>
+    </form>
     <div class="table-container"><table class="plugin-table"><thead><tr><th scope="col">插件</th><th scope="col">功能说明</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead><tbody id="plugin-list"><tr><td colspan="4" class="table-empty">正在读取插件列表…</td></tr></tbody></table></div>
   </section>
   <section class="page hidden" id="page-groups" aria-labelledby="groups-heading">

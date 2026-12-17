@@ -9,6 +9,7 @@ from pathlib import Path
 from string import Formatter
 
 from .account import validate_account
+from .text import hero_power_command
 
 RESERVED_PERSONALITY = "默认"
 MAX_ADMINS = 32
@@ -647,6 +648,8 @@ def command_blocked(store, message):
     if (store is None or message.type != 1 or not message.is_group or
             message.chat_id not in store.groups or message.data.get("bot_generated") or
             not is_slash_command(message.text)):
+        return False
+    if hero_power_command(message.text):
         return False
     role = message.data.get("sender_role", "unknown")
     if not isinstance(role, str) or role not in ("owner", "admin", "member"):
