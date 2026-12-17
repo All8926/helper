@@ -236,7 +236,7 @@ class HeroPowerTests(unittest.TestCase):
             plugin.on_message(self.msg("/战力查询 孙悟空", chat="222@chatroom"), ctx)
             self.assertEqual(opener.open.call_count, 2)
             urlopen.assert_not_called()
-        self.assertEqual(ctx.sent[-1], "今天的战力查询已经用完，每人每天 2 次。")
+        self.assertEqual(ctx.sent[-1], "你今天的2次战力查询已用完")
         saved = json.loads((self.root / "hero_power.json").read_text(encoding="utf-8"))
         self.assertEqual(saved, {"day": "2026-12-17", "counts": {SENDER: 2}})
         day["value"] = date(2026, 12, 18)
@@ -263,7 +263,7 @@ class HeroPowerTests(unittest.TestCase):
             plugin.on_message(self.msg("/战力查询 孙悟空"), ctx)
             plugin.on_message(self.msg("/战力查询 孙悟空"), ctx)
         self.assertEqual(ctx.sent[-2], GOLDEN)
-        self.assertEqual(ctx.sent[-1], "今天的战力查询已经用完，每人每天 1 次。")
+        self.assertEqual(ctx.sent[-1], "你今天的1次战力查询已用完")
         self.assertEqual(opener.open.call_count, 2)
 
     def test_digit_string_power_formats_as_an_integer(self):
@@ -328,7 +328,7 @@ class HeroPowerTests(unittest.TestCase):
             memory_plugin.on_message(self.msg("/战力查询 孙悟空", sender=""), memory_ctx)
             memory_plugin.on_message(self.msg("/战力查询 孙悟空", sender=""), memory_ctx)
         self.assertEqual(memory_ctx.sent[0], GOLDEN)
-        self.assertEqual(memory_ctx.sent[1], "今天的战力查询已经用完，每人每天 1 次。")
+        self.assertEqual(memory_ctx.sent[1], "你今天的1次战力查询已用完")
         self.assertEqual(memory_opener.open.call_count, 1)
         self.assertIsNone(memory_plugin.quota.path)
         self.assertEqual(path.read_text(encoding="utf-8"), before)

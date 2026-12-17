@@ -318,7 +318,7 @@ class Plugin:
             return
         sender = _sender(message)
         if not self.quota.allows(sender, self.limit):
-            ctx.reply(message, f"今天的战力查询已经用完，每人每天 {self.limit} 次。")
+            ctx.reply(message, f"你今天的{self.limit}次战力查询已用完")
             return
         try:
             ranks = fetch_ranks(parsed)
