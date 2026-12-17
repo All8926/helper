@@ -418,24 +418,40 @@ def normalize_notice_template(value, field):
 
 
 def normalize_plugin_options(value):
-    """只保存这个群相对账号配置改过的项。目前开放进退群提醒的开关和文案。"""
+    """只保存这个群单独改过的插件项。目前开放进退群文案和战力查询。"""
     if value is None:
         value = {}
     if not isinstance(value, dict) or len(value) > 8:
         raise BehaviorError("本群插件选项过多")
     from .config import validate_name
+    cleaners = {"group_notice": _normalize_notice_options, "hero_power": _normalize_hero_power}
     result = {}
     for name, options in value.items():
         try:
             plugin = validate_name(name)
         except ValueError as error:
             raise BehaviorError("插件名称无效") from error
-        if plugin != "group_notice":
-            raise BehaviorError("目前只能为进退群提醒按群设置文案")
-        cleaned = _normalize_notice_options(options)
+        if plugin not in cleaners:
+            raise BehaviorError("目前只能为进退群提醒和战力查询按群设置")
+        cleaned = cleaners[plugin](options)
         if cleaned:
             result[plugin] = cleaned
     return result
+
+
+def _normalize_hero_power(options):
+    allowed = {"daily_limit", "admins"}
+    if not isinstance(options, dict) or set(options) - allowed:
+        raise BehaviorError("战力查询配置格式不正确")
+    cleaned = {}
+    if "daily_limit" in options:
+        limit = options["daily_limit"]
+        if type(limit) is not int or not 1 <= limit <= 200:
+            raise BehaviorError("战力查询每人每天次数应为 1–200 的整数")
+        cleaned["daily_limit"] = limit
+    if "admins" in options:
+        cleaned["admins"] = normalize_admins(options["admins"])
+    return cleaned
 
 
 def _normalize_notice_options(options):

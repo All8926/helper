@@ -51,6 +51,17 @@ def payload(**overrides):
     return {"code": 200, "data": data}
 
 
+class RoomOptions:
+    def __init__(self, limit=10, admins=()):
+        self.limit = limit
+        self.admins = list(admins)
+
+    def plugin_options(self, room, name):
+        if name != "hero_power" or not str(room).endswith("@chatroom"):
+            return {}
+        return {"daily_limit": self.limit, "admins": list(self.admins)}
+
+
 class Context:
     def __init__(self, config, usage_path):
         self.config = config
@@ -114,10 +125,10 @@ class HeroPowerTests(unittest.TestCase):
     def tearDown(self):
         self.temporary.cleanup()
 
-    def make(self, limit=10, *, usage=True):
-        config = {} if limit is None else {"daily_limit": limit}
+    def make(self, limit=10, *, usage=True, admins=()):
         usage_path = self.root / "token_usage.json" if usage else None
-        ctx = Context(config, usage_path)
+        ctx = Context({}, usage_path)
+        ctx._members = RoomOptions(limit, admins)
         plugin = Plugin()
         plugin.on_load(ctx)
         return plugin, ctx
@@ -238,32 +249,36 @@ class HeroPowerTests(unittest.TestCase):
             urlopen.assert_not_called()
         self.assertEqual(ctx.sent[-1], GOLDEN)
         saved = json.loads((self.root / "hero_power.json").read_text(encoding="utf-8"))
-        self.assertEqual(saved["counts"], {SENDER: 1})
+        self.assertEqual(saved["counts"], {ROOM: {SENDER: 1}})
 
-    def test_daily_limit_is_shared_across_chats_and_resets_on_the_next_date(self):
+    def test_each_room_has_its_own_limit_and_the_count_resets_the_next_day(self):
         plugin, ctx = self.make(limit=2)
         day = {"value": date(2026, 12, 17)}
         plugin.today = lambda: day["value"]
+        other = "222@chatroom"
         opener = opener_for(payload())
         with self.network(opener) as (urlopen, _build):
             plugin.on_message(self.msg("/战力查询 孙悟空", chat=ROOM), ctx)
+            plugin.on_message(self.msg("/战力查询 孙悟空", chat=ROOM), ctx)
+            plugin.on_message(self.msg("/战力查询 孙悟空", chat=ROOM), ctx)
+            self.assertEqual(opener.open.call_count, 2)
+            self.assertEqual(ctx.sent[-1], "你今天的2次战力查询已用完")
+            plugin.on_message(self.msg("/战力查询 孙悟空", chat=other), ctx)
             plugin.on_message(self.msg("/战力查询 孙悟空", chat="wxid_friend", is_group=False), ctx)
-            self.assertEqual(opener.open.call_count, 2)
-            plugin.on_message(self.msg("/战力查询 孙悟空", chat="222@chatroom"), ctx)
-            self.assertEqual(opener.open.call_count, 2)
+            self.assertEqual(opener.open.call_count, 4)
             urlopen.assert_not_called()
-        self.assertEqual(ctx.sent[-1], "你今天的2次战力查询已用完")
         saved = json.loads((self.root / "hero_power.json").read_text(encoding="utf-8"))
-        self.assertEqual(saved, {"day": "2026-12-17", "counts": {SENDER: 2}})
+        self.assertEqual(saved, {"day": "2026-12-17", "counts": {
+            ROOM: {SENDER: 2}, other: {SENDER: 1}, "wxid_friend": {SENDER: 1}}})
         day["value"] = date(2026, 12, 18)
         with self.network(opener) as (urlopen, _build):
             plugin.on_message(self.msg("/战力查询 孙悟空"), ctx)
             urlopen.assert_not_called()
         self.assertEqual(ctx.sent[-1], GOLDEN)
-        self.assertEqual(opener.open.call_count, 3)
+        self.assertEqual(opener.open.call_count, 5)
         saved = json.loads((self.root / "hero_power.json").read_text(encoding="utf-8"))
         self.assertEqual(saved["day"], "2026-12-18")
-        self.assertEqual(saved["counts"], {SENDER: 1})
+        self.assertEqual(saved["counts"], {ROOM: {SENDER: 1}})
 
     def test_false_reply_does_not_increment(self):
         plugin, ctx = self.make(limit=1)
@@ -335,7 +350,7 @@ class HeroPowerTests(unittest.TestCase):
             plugin.on_message(self.msg("/战力查询 孙悟空"), ctx)
         self.assertEqual(ctx.sent[-1], GOLDEN)
         saved = json.loads(path.read_text(encoding="utf-8"))
-        self.assertEqual(saved["counts"], {SENDER: 1})
+        self.assertEqual(saved["counts"], {ROOM: {SENDER: 1}})
 
         before = path.read_text(encoding="utf-8")
         memory_plugin, memory_ctx = self.make(limit=1, usage=False)
@@ -354,7 +369,7 @@ class HeroPowerTests(unittest.TestCase):
         with self.network(opener_for(payload())):
             named.on_message(self.msg("/战力查询 孙悟空", sender=""), named_ctx)
         unknown = json.loads(named.quota.path.read_text(encoding="utf-8"))
-        self.assertEqual(unknown["counts"], {"unknown": 1})
+        self.assertEqual(unknown["counts"], {ROOM: {"unknown": 1}})
 
     def test_replies_quote_the_original_message(self):
         plugin, ctx = self.make()
@@ -453,14 +468,31 @@ class HeroPowerTests(unittest.TestCase):
         self.assertTrue(own_group_command("/战力查询孙悟空安卓Q区"))
         self.assertFalse(own_group_command("孙悟空"))
 
-    def test_on_load_accepts_an_empty_config_and_rejects_bad_limits(self):
-        plugin = Plugin()
-        plugin.on_load(Context({}, None))
-        self.assertEqual(plugin.limit, 10)
+    def test_room_admins_skip_the_limit_for_that_room_only(self):
+        plugin, ctx = self.make(limit=1, admins=(SENDER,))
+        opener = opener_for(payload())
+        with self.network(opener):
+            plugin.on_message(self.msg("/战力查询 孙悟空"), ctx)
+            plugin.on_message(self.msg("/战力查询 孙悟空"), ctx)
+            plugin.on_message(self.msg("/战力查询 孙悟空", sender="wxid_other"), ctx)
+            plugin.on_message(self.msg("/战力查询 孙悟空", sender="wxid_other"), ctx)
+        self.assertEqual(opener.open.call_count, 3)
+        self.assertEqual(ctx.sent[-1], "你今天的1次战力查询已用完")
+        self.assertFalse((self.root / "hero_power.json").exists() and
+                         json.loads((self.root / "hero_power.json").read_text(encoding="utf-8"))["counts"].get(ROOM, {}).get(SENDER))
+        saved = json.loads((self.root / "hero_power.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["counts"], {ROOM: {"wxid_other": 1}})
+
+    def test_on_load_accepts_an_empty_config_and_room_options_reject_bad_limits(self):
+        Plugin().on_load(Context({}, None))
+        from wxbot_framework.room_behavior import BehaviorError, normalize_plugin_options
+        self.assertEqual(
+            normalize_plugin_options({"hero_power": {"daily_limit": 10, "admins": ["wxid_admin"]}}),
+            {"hero_power": {"daily_limit": 10, "admins": ["wxid_admin"]}})
         for value in (0, 201, "10"):
             with self.subTest(value=value):
-                with self.assertRaises(ValueError):
-                    Plugin().on_load(Context({"daily_limit": value}, None))
+                with self.assertRaises(BehaviorError):
+                    normalize_plugin_options({"hero_power": {"daily_limit": value}})
 
 
 if __name__ == "__main__":

@@ -60,13 +60,6 @@
   </section>
   <section class="page hidden" id="page-plugins" aria-labelledby="plugins-heading">
     <div class="page-heading"><div><h1 id="plugins-heading">插件管理</h1><p>这里的启用和配置对当前账号生效。单个群可以在「群聊与会话 → 群设置」里关掉功能；进退群提醒还可以按群改文案。</p></div><label class="search"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5"/><path d="m12 12 4.5 4.5"/></svg><input id="plugin-search" placeholder="搜索插件" aria-label="搜索插件"></label></div>
-    <form id="hero-power-form" class="settings-section hidden" aria-labelledby="hero-power-heading">
-      <h2 id="hero-power-heading">战力查询</h2>
-      <label class="inline" for="hero-power-enabled"><input id="hero-power-enabled" type="checkbox" checked>启用</label>
-      <label for="hero-power-limit">每人每天可用次数<input id="hero-power-limit" type="number" min="1" max="200" step="1" value="10" required></label>
-      <p class="group-name-hint">所有人可用。关闭后指令没有回复。每人每天默认 10 次，查询失败不计数。</p>
-      <div class="form-footer"><span>保存后写入当前账号</span><button class="primary" type="submit">保存战力查询</button></div>
-    </form>
     <div class="table-container"><table class="plugin-table"><thead><tr><th scope="col">插件</th><th scope="col">功能说明</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead><tbody id="plugin-list"><tr><td colspan="4" class="table-empty">正在读取插件列表…</td></tr></tbody></table></div>
   </section>
   <section class="page hidden" id="page-groups" aria-labelledby="groups-heading">
@@ -181,6 +174,14 @@
             <h3 class="group-name-heading">本群插件</h3>
             <p class="group-name-hint">勾选表示这个群使用该功能。插件管理里停用的功能不会出现在这里，私聊仍跟随账号总开关。</p>
             <div id="behavior-plugins" class="room-plugins"></div>
+            <div id="behavior-hero-power" class="room-notice hidden">
+              <h3 class="group-name-heading">战力查询</h3>
+              <p class="group-name-hint">只对这个群生效。取消勾选后，这个群不再回复。专属管理员不占用本群每天的次数，别的群仍按那个群自己的配置。</p>
+              <label class="inline" for="hero-room-enabled"><input id="hero-room-enabled" type="checkbox" checked>本群启用</label>
+              <label for="hero-room-limit">每人每天可用次数<input id="hero-room-limit" type="number" min="1" max="200" step="1" value="10"></label>
+              <label for="hero-room-admins">专属管理员微信 ID<textarea id="hero-room-admins" rows="3" placeholder="每行一个 wxid" spellcheck="false" autocomplete="off"></textarea></label>
+              <div id="hero-room-members" class="member-picks"></div>
+            </div>
             <div id="behavior-notice" class="room-notice hidden">
               <h3 class="group-name-heading">进退群文案</h3>
               <p class="group-name-hint">只改这个群。留空或选「跟随插件管理」时，继续用插件管理里的配置。文案只支持 {nickname}。</p>

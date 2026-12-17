@@ -155,31 +155,38 @@ def _count_map(value):
     return True
 
 
+def _room_counts(value):
+    if not isinstance(value, dict):
+        return False
+    return all(isinstance(room, str) and _count_map(counts) for room, counts in value.items())
+
+
 class _Quota:
     def __init__(self, path, today):
         self.path = None if path is None else Path(path)
         self.today = today
         self._memory = None
 
-    def allows(self, sender, limit):
-        return self._load()["counts"].get(sender, 0) < limit
+    def allows(self, room, sender, limit):
+        return self._load()["counts"].get(room, {}).get(sender, 0) < limit
 
-    def add(self, sender):
+    def add(self, room, sender):
         book = self._load()
-        counts = dict(book["counts"])
-        counts[sender] = counts.get(sender, 0) + 1
+        counts = {key: dict(value) for key, value in book["counts"].items()}
+        room_counts = counts.setdefault(room, {})
+        room_counts[sender] = room_counts.get(sender, 0) + 1
         self._write({"day": book["day"], "counts": counts})
 
     def _load(self):
         day = self.today().isoformat()
         if self.path is None:
             if (self._memory is None or self._memory.get("day") != day or
-                    not _count_map(self._memory.get("counts"))):
+                    not _room_counts(self._memory.get("counts"))):
                 self._memory = {"day": day, "counts": {}}
             return self._memory
         data = self._read()
         counts = data.get("counts") if isinstance(data, dict) else None
-        if not isinstance(data, dict) or data.get("day") != day or not _count_map(counts):
+        if not isinstance(data, dict) or data.get("day") != day or not _room_counts(counts):
             return {"day": day, "counts": {}}
         return {"day": day, "counts": dict(counts)}
 
@@ -321,12 +328,24 @@ def _reply(ctx, message, text):
     return ctx.reply(message, text)
 
 
+def _rules(ctx, message):
+    options = {}
+    members = getattr(ctx, "_members", None)
+    if getattr(message, "is_group", False) and members is not None:
+        loaded = members.plugin_options(message.chat_id, "hero_power")
+        if isinstance(loaded, dict):
+            options = loaded
+    limit = options.get("daily_limit", 10)
+    if type(limit) is not int or not 1 <= limit <= 200:
+        limit = 10
+    admins = options.get("admins", ())
+    if not isinstance(admins, (list, tuple)) or any(not isinstance(item, str) for item in admins):
+        admins = ()
+    return limit, frozenset(admins)
+
+
 class Plugin:
     def on_load(self, ctx):
-        limit = ctx.config.get("daily_limit", 10)
-        if type(limit) is not int or not 1 <= limit <= 200:
-            raise ValueError("hero_power.daily_limit 应为 1–200 的整数")
-        self.limit = limit
         self.today = date.today
         usage = getattr(ctx, "_usage_path", None)
         path = None if usage is None else Path(usage).parent / "hero_power.json"
@@ -341,9 +360,11 @@ class Plugin:
         if parsed is USAGE:
             _reply(ctx, message, USAGE_TEXT)
             return
+        limit, admins = _rules(ctx, message)
         sender = _sender(message)
-        if not self.quota.allows(sender, self.limit):
-            _reply(ctx, message, f"你今天的{self.limit}次战力查询已用完")
+        exempt = sender in admins
+        if not exempt and not self.quota.allows(message.chat_id, sender, limit):
+            _reply(ctx, message, f"你今天的{limit}次战力查询已用完")
             return
         try:
             ranks = fetch_ranks(parsed)
@@ -354,5 +375,5 @@ class Plugin:
             ctx.logger.warning("战力查询失败")
             _reply(ctx, message, FAILURE_TEXT)
             return
-        if _reply(ctx, message, format_reply(ranks, parsed.platform)) is not False:
-            self.quota.add(sender)
+        if _reply(ctx, message, format_reply(ranks, parsed.platform)) is not False and not exempt:
+            self.quota.add(message.chat_id, sender)
