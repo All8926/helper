@@ -13,6 +13,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from wxbot_framework.quoted import QuoteError
+from wxbot_framework.sdk import CapabilityError
+
 
 TOKEN = "/战力查询"
 ENDPOINT = "https://www.sapi.run/hero/select.php"
@@ -296,6 +299,28 @@ def _sender(message):
     return "unknown"
 
 
+def _can_mention(message):
+    sender = getattr(message, "sender_id", "")
+    room = getattr(message, "chat_id", "")
+    return bool(getattr(message, "is_group", False) and isinstance(sender, str) and sender
+                and isinstance(room, str) and room.endswith("@chatroom"))
+
+
+def _reply(ctx, message, text):
+    try:
+        return ctx.reply_quote(message, text)
+    except (QuoteError, CapabilityError, ValueError):
+        ctx.logger.info("无法引用原消息，改为艾特")
+    if _can_mention(message):
+        try:
+            return ctx.reply_at(message, text)
+        except (CapabilityError, ValueError):
+            ctx.logger.info("无法艾特，改为普通文字")
+    else:
+        ctx.logger.info("无法艾特，改为普通文字")
+    return ctx.reply(message, text)
+
+
 class Plugin:
     def on_load(self, ctx):
         limit = ctx.config.get("daily_limit", 10)
@@ -314,20 +339,20 @@ class Plugin:
         if parsed is None:
             return
         if parsed is USAGE:
-            ctx.reply(message, USAGE_TEXT)
+            _reply(ctx, message, USAGE_TEXT)
             return
         sender = _sender(message)
         if not self.quota.allows(sender, self.limit):
-            ctx.reply(message, f"你今天的{self.limit}次战力查询已用完")
+            _reply(ctx, message, f"你今天的{self.limit}次战力查询已用完")
             return
         try:
             ranks = fetch_ranks(parsed)
         except NotFound:
-            ctx.reply(message, MISSING_TEXT)
+            _reply(ctx, message, MISSING_TEXT)
             return
         except QueryFailure:
             ctx.logger.warning("战力查询失败")
-            ctx.reply(message, FAILURE_TEXT)
+            _reply(ctx, message, FAILURE_TEXT)
             return
-        if ctx.reply(message, format_reply(ranks, parsed.platform)) is not False:
+        if _reply(ctx, message, format_reply(ranks, parsed.platform)) is not False:
             self.quota.add(sender)

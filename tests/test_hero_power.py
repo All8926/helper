@@ -13,6 +13,8 @@ import urllib.request
 from unittest.mock import Mock, patch
 
 from plugins.hero_power import Plugin, _NoRedirect
+from wxbot_framework.quoted import QuoteError
+from wxbot_framework.sdk import CapabilityError
 from wxbot_framework.room_behavior import command_blocked
 from wxbot_framework.sdk import Message
 from wxbot_framework.text import own_group_command
@@ -55,9 +57,23 @@ class Context:
         self._usage_path = usage_path
         self.logger = logging.getLogger("hero_power_test")
         self.sent = []
+        self.quotes = []
+        self.mentions = []
+        self.plain = []
         self.succeeds = True
 
+    def reply_quote(self, message, text, **_kwargs):
+        self.quotes.append(message)
+        self.sent.append(text)
+        return self.succeeds
+
+    def reply_at(self, message, text, **_kwargs):
+        self.mentions.append((message, text))
+        self.sent.append(text)
+        return self.succeeds
+
     def reply(self, message, text, **_kwargs):
+        self.plain.append((message, text))
         self.sent.append(text)
         return self.succeeds
 
@@ -339,6 +355,76 @@ class HeroPowerTests(unittest.TestCase):
             named.on_message(self.msg("/战力查询 孙悟空", sender=""), named_ctx)
         unknown = json.loads(named.quota.path.read_text(encoding="utf-8"))
         self.assertEqual(unknown["counts"], {"unknown": 1})
+
+    def test_replies_quote_the_original_message(self):
+        plugin, ctx = self.make()
+        message = self.msg("/战力查询 孙悟空")
+        opener = opener_for(payload())
+        with self.network(opener):
+            plugin.on_message(message, ctx)
+        self.assertEqual(ctx.quotes, [message])
+        self.assertEqual(ctx.mentions, [])
+        self.assertEqual(ctx.plain, [])
+        self.assertEqual(ctx.sent, [GOLDEN])
+
+    def test_missing_quote_target_mentions_the_sender_and_still_counts(self):
+        plugin, ctx = self.make(limit=1)
+        message = self.msg("/战力查询 孙悟空")
+
+        def unavailable(message, text, **_kwargs):
+            raise QuoteError("原消息缺少有效的微信服务器消息编号")
+
+        ctx.reply_quote = unavailable
+        opener = opener_for(payload())
+        with self.network(opener) as (urlopen, _build):
+            with self.assertLogs("hero_power_test", level="INFO") as logs:
+                plugin.on_message(message, ctx)
+            urlopen.assert_not_called()
+        self.assertEqual(ctx.quotes, [])
+        self.assertEqual(ctx.mentions, [(message, GOLDEN)])
+        self.assertEqual(ctx.plain, [])
+        self.assertIn("改为艾特", "\n".join(logs.output))
+        with self.network(opener):
+            plugin.on_message(self.msg("/战力查询 孙悟空"), ctx)
+        self.assertEqual(ctx.sent[-1], "你今天的1次战力查询已用完")
+        self.assertEqual(ctx.plain, [])
+        self.assertEqual(opener.open.call_count, 1)
+
+    def test_private_chat_without_quote_sends_plain_text(self):
+        plugin, ctx = self.make()
+        message = self.msg("/战力查询 孙悟空", chat="wxid_friend", is_group=False)
+
+        def unavailable(message, text, **_kwargs):
+            raise QuoteError("原消息缺少有效的微信服务器消息编号")
+
+        ctx.reply_quote = unavailable
+        opener = opener_for(payload())
+        with self.network(opener):
+            plugin.on_message(message, ctx)
+        self.assertEqual(ctx.mentions, [])
+        self.assertEqual(ctx.plain, [(message, GOLDEN)])
+
+    def test_group_mention_failure_sends_plain_text(self):
+        plugin, ctx = self.make(limit=1)
+        message = self.msg("/战力查询 孙悟空")
+
+        def unavailable(message, text, **_kwargs):
+            raise CapabilityError("当前后端尚未开放原生引用回复")
+
+        def cannot_mention(message, text, **_kwargs):
+            raise ValueError("艾特显示昵称必须与成员列表一一对应，且每个昵称最多 64 字符")
+
+        ctx.reply_quote = unavailable
+        ctx.reply_at = cannot_mention
+        opener = opener_for(payload())
+        with self.network(opener):
+            plugin.on_message(message, ctx)
+        self.assertEqual(ctx.mentions, [])
+        self.assertEqual(ctx.plain, [(message, GOLDEN)])
+        with self.network(opener):
+            plugin.on_message(self.msg("/战力查询 孙悟空"), ctx)
+        self.assertEqual(ctx.sent[-1], "你今天的1次战力查询已用完")
+        self.assertEqual(opener.open.call_count, 1)
 
     def test_unrelated_bot_and_own_messages_are_ignored(self):
         plugin, ctx = self.make()
