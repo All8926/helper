@@ -522,7 +522,8 @@ class HeroPowerTests(unittest.TestCase):
             with self.assertLogs("hero_power_test", level="INFO") as logs:
                 plugin.on_message(self.msg("/战力查询 孙悟空"), ctx)
         self.assertEqual(ctx.sent[-1], GOLDEN)
-        self.assertIn("战力口语改写未采用", "\n".join(logs.output))
+        self.assertIn("战力口语改写未采用：缺少", "\n".join(logs.output))
+        self.assertIn("模型原文：孙悟空挺低的。", "\n".join(logs.output))
         from wxbot_framework.token_usage import open_usage
         self.assertEqual(open_usage(self.root / "token_usage.json").snapshot()["calls"], 1)
 

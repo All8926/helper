@@ -99,20 +99,59 @@ def _facts(name, label, province, province_power, city, city_power, area, area_p
     return (name, label, province, city, area, str(province_power), str(city_power), str(area_power), "金标", "银标", "铜标")
 
 
-def _acceptable(text, facts):
-    if not isinstance(text, str) or "\0" in text or not text.strip():
-        return False
-    if len(text.encode("utf-8")) > 1023:
-        return False
-    return all(item and item in text for item in facts)
-
-
-def _content(result):
+def _choice(result):
     try:
-        content = result["choices"][0]["message"]["content"]
+        choice = result["choices"][0]
     except (TypeError, KeyError, IndexError):
-        return ""
-    return content.strip() if isinstance(content, str) else ""
+        return {}, None
+    if not isinstance(choice, dict):
+        return {}, None
+    message = choice.get("message")
+    finish = choice.get("finish_reason")
+    return message if isinstance(message, dict) else {}, finish if isinstance(finish, str) else None
+
+
+def _text_of(message):
+    """取出最终正文。思考内容不算回答。"""
+    content = message.get("content")
+    if isinstance(content, str):
+        return content.strip(), "string"
+    if isinstance(content, list):
+        parts = []
+        for part in content:
+            if isinstance(part, str):
+                parts.append(part)
+            elif isinstance(part, dict) and isinstance(part.get("text"), str):
+                parts.append(part["text"])
+        return "\n".join(parts).strip(), "list"
+    reasoning = message.get("reasoning_content") or message.get("reasoning")
+    if content is None and isinstance(reasoning, str) and reasoning.strip():
+        return "", "reasoning"
+    return "", "empty" if content is None else type(content).__name__
+
+
+def _preview(text):
+    line = " ".join(text.split())
+    if len(line) > 80:
+        return line[:80] + "…"
+    return line or "（空）"
+
+
+def _reject_reason(text, kind, finish, facts):
+    state = f"finish={finish or '无'}"
+    if kind == "reasoning":
+        return f"只有思考内容，没有最终正文，{state}"
+    if not text:
+        return f"正文为空（{kind}），{state}"
+    if "\0" in text:
+        return f"正文含有空字符，{state}"
+    size = len(text.encode("utf-8"))
+    if size > 1023:
+        return f"正文过长（{size} 字节），{state}；模型原文：{_preview(text)}"
+    missing = [item for item in facts if item and item not in text]
+    if missing:
+        return f"缺少 {'、'.join(missing)}，{state}；模型原文：{_preview(text)}"
+    return ""
 
 
 def _endpoint(base_url):
@@ -154,9 +193,11 @@ def phrase_text(path, facts, usage=None, logger=None):
         return plain
     if usage is not None:
         usage.record(result, config["model"], role=ROLE)
-    text = _content(result)
-    if _acceptable(text, facts):
+    message, finish = _choice(result)
+    text, kind = _text_of(message)
+    reason = _reject_reason(text, kind, finish, facts)
+    if not reason:
         log.info("战力口语改写已采用")
         return text
-    log.info("战力口语改写未采用")
+    log.info("战力口语改写未采用：%s", reason)
     return plain
