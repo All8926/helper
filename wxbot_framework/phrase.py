@@ -1,0 +1,162 @@
+"""战力查询的口语改写。不用人格提示词，只把已经查到的六个事实说成一句话。"""
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+
+from .llm import LLMError, acceptable_url, post_json
+
+DEFAULT_MODEL = "Doubao-Seed-2.0-mini"
+ROLE = "战力口语"
+_SYSTEM = (
+    "你只把战力查询结果说成一句口语。英雄名、区名、三个地名和三个战力数字必须原样出现，"
+    "不能改、不能换算、不能省略。不要加别的数字，不要用列表或标题。只输出这一句话。"
+)
+
+
+def spoken_line(name, label, province, province_power, city, city_power, area, area_power):
+    return (f"{name}在{label}，金标最低是{province} {province_power}，"
+            f"银标最低是{city} {city_power}，铜标最低是{area} {area_power}。")
+
+
+def normalize_phrase(raw):
+    """缺省等于关闭。启用时必须有地址、密钥和模型名。"""
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise ValueError("phrase 应为 JSON 对象")
+    enabled = raw.get("enabled", False)
+    if type(enabled) is not bool:
+        raise ValueError("phrase.enabled 应为布尔值")
+    base_url = raw.get("base_url", "")
+    if not isinstance(base_url, str):
+        raise ValueError("phrase.base_url 应为地址字符串")
+    base_url = base_url.strip().rstrip("/")
+    if enabled and not acceptable_url(base_url):
+        raise ValueError("启用战力口语时，phrase.base_url 应为不含认证信息的 HTTPS 地址；本机回环地址可使用 HTTP")
+    if base_url and not acceptable_url(base_url):
+        raise ValueError("phrase.base_url 应为不含认证信息的 HTTPS 地址；本机回环地址可使用 HTTP")
+    api_key = raw.get("api_key", "")
+    if not isinstance(api_key, str) or len(api_key) > 1024 or any(ord(ch) < 32 for ch in api_key):
+        raise ValueError("phrase.api_key 格式不正确")
+    model = raw.get("model", DEFAULT_MODEL)
+    if not isinstance(model, str) or len(model) > 200:
+        raise ValueError("phrase.model 应为模型名")
+    model = model.strip() or DEFAULT_MODEL
+    if enabled and not api_key.strip():
+        raise ValueError("启用战力口语时请填写 phrase.api_key")
+    timeout = raw.get("timeout_seconds", 8)
+    if type(timeout) is bool or type(timeout) not in (int, float) or timeout != timeout or not 1 <= timeout <= 30:
+        raise ValueError("phrase.timeout_seconds 应为 1–30 秒")
+    return {"enabled": enabled, "base_url": base_url, "api_key": api_key.strip(),
+            "model": model, "timeout_seconds": int(timeout)}
+
+
+def public_phrase(raw):
+    try:
+        value = normalize_phrase(raw)
+    except ValueError:
+        value = normalize_phrase(None)
+        if isinstance(raw, dict) and isinstance(raw.get("api_key"), str):
+            value["api_key"] = raw.get("api_key") or ""
+    shown = {key: value[key] for key in ("enabled", "base_url", "model", "timeout_seconds")}
+    shown["api_key_configured"] = bool(value.get("api_key"))
+    shown["api_key"] = value.get("api_key") or ""
+    return shown
+
+
+def merge_phrase(stored, incoming):
+    previous = stored if isinstance(stored, dict) else {}
+    draft = dict(previous)
+    if not isinstance(incoming, dict):
+        raise ValueError("phrase 应为 JSON 对象")
+    for key in ("enabled", "base_url", "model", "timeout_seconds"):
+        if key in incoming:
+            draft[key] = incoming[key]
+    if incoming.get("clear_api_key") is True:
+        draft["api_key"] = ""
+    elif isinstance(incoming.get("api_key"), str) and incoming["api_key"].strip():
+        draft["api_key"] = incoming["api_key"]
+    elif "api_key" not in draft:
+        draft["api_key"] = ""
+    return normalize_phrase(draft)
+
+
+def _load(path):
+    if path is None:
+        return normalize_phrase(None)
+    file = Path(path)
+    if not file.is_file():
+        return normalize_phrase(None)
+    try:
+        return normalize_phrase(json.loads(file.read_text(encoding="utf-8-sig")))
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
+        return normalize_phrase(None)
+
+
+def _facts(name, label, province, province_power, city, city_power, area, area_power):
+    return (name, label, province, city, area, str(province_power), str(city_power), str(area_power), "金标", "银标", "铜标")
+
+
+def _acceptable(text, facts):
+    if not isinstance(text, str) or "\0" in text or not text.strip():
+        return False
+    if len(text.encode("utf-8")) > 1023:
+        return False
+    return all(item and item in text for item in facts)
+
+
+def _content(result):
+    try:
+        content = result["choices"][0]["message"]["content"]
+    except (TypeError, KeyError, IndexError):
+        return ""
+    return content.strip() if isinstance(content, str) else ""
+
+
+def _endpoint(base_url):
+    if base_url.endswith("/chat/completions"):
+        return base_url
+    return base_url + "/chat/completions"
+
+
+def phrase_text(path, facts, usage=None, logger=None):
+    """返回要发出的一句话。配置关闭、额度已满或改写不合格时用人话模板。"""
+    log = logger or logging.getLogger("Phrase")
+    name, label, province, city, area, gold, silver, bronze, *_labels = facts
+    plain = spoken_line(name, label, province, gold, city, silver, area, bronze)
+    config = _load(path)
+    if not config["enabled"]:
+        return plain
+    if usage is not None and usage.refusal():
+        log.info("今日额度已满，战力查询未改写")
+        return plain
+    payload = {
+        "model": config["model"],
+        "temperature": 0.7,
+        "max_tokens": 200,
+        "messages": [
+            {"role": "system", "content": _SYSTEM},
+            {"role": "user", "content": json.dumps({
+                "hero": name, "region": label,
+                "gold_place": province, "gold_power": gold,
+                "silver_place": city, "silver_power": silver,
+                "bronze_place": area, "bronze_power": bronze,
+            }, ensure_ascii=False)},
+        ],
+    }
+    try:
+        result = post_json(_endpoint(config["base_url"]), payload, config["timeout_seconds"],
+                           config["api_key"], label=ROLE)
+    except LLMError as error:
+        log.info("战力口语改写未完成：%s", error)
+        return plain
+    if usage is not None:
+        usage.record(result, config["model"], role=ROLE)
+    text = _content(result)
+    if _acceptable(text, facts):
+        log.info("战力口语改写已采用")
+        return text
+    log.info("战力口语改写未采用")
+    return plain

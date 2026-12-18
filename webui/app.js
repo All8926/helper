@@ -293,6 +293,13 @@ async function loadConfig() {
   fill($('#scope-form'), {chat_allowlist:config.chat_allowlist.join('\n')});
   renderModelProfiles();
   fill($('#delay-form'), config.text_send_delay);
+  if (config.phrase && $('#phrase-form')) {
+    const phraseForm = $('#phrase-form');
+    fill(phraseForm, config.phrase);
+    phraseForm.elements.api_key.value = config.phrase.api_key || '';
+    phraseForm.elements.clear_api_key.checked = false;
+    $('.key-state', phraseForm).textContent = config.phrase.api_key_configured ? '已配置' : '尚未配置';
+  }
   syncRoomBehavior();
   renderPrivateChat();
   syncHeroPanel();
@@ -1437,6 +1444,18 @@ $('#tts-form').elements.provider.onchange = event => {
   }
 };
 $('#delay-form').onsubmit=e=>{e.preventDefault();const f=e.target.elements;action(()=>save({text_send_delay:{enabled:f.enabled.checked,characters_per_group:Number(f.characters_per_group.value),min_seconds:Number(f.min_seconds.value),max_seconds:Number(f.max_seconds.value)}}));};
+$('#phrase-form').onsubmit = event => {
+  event.preventDefault();
+  const form = event.target.elements;
+  action(() => save({phrase: {
+    enabled: form.enabled.checked,
+    base_url: form.base_url.value.trim(),
+    model: form.model.value.trim(),
+    api_key: form.api_key.value,
+    clear_api_key: form.clear_api_key.checked,
+    timeout_seconds: Number(form.timeout_seconds.value)
+  }}));
+};
 $('#discover-chats').onclick=()=>action(async()=>{
   const {chats}=await api('chats');discoveredGroups=chats.filter(c=>c.is_group||c.chat_id?.endsWith('@chatroom'));
   renderDiscoveredGroups();

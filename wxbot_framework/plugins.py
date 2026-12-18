@@ -202,7 +202,8 @@ class PluginManager:
                                 decision_config_path=self.store.path.parent / self.config.get("decision_config_file", "decision_config.json"),
                                 memory_config_path=self.store.path.parent / self.config.get("memory_config_file", "memory_config.json"),
                                 member_store=self.member_store, speech=self.speech, plugin_active=self.is_active,
-                                usage_path=self.store.path.parent / ".runtime" / "token_usage.json")
+                                usage_path=self.store.path.parent / ".runtime" / "token_usage.json",
+                                phrase_config_path=self.store.path.parent / self.config.get("phrase_config_file", "phrase_config.json"))
         context.project_root = self.directory.parent
         # 每次使用独立模块名并重新编译源文件，热重载不复用旧入口字节码。
         if "_wxbot_plugins" not in sys.modules:

@@ -13,8 +13,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from wxbot_framework.phrase import phrase_text
 from wxbot_framework.quoted import QuoteError
 from wxbot_framework.sdk import CapabilityError
+from wxbot_framework.token_usage import open_usage
 
 
 TOKEN = "/战力查询"
@@ -135,15 +137,18 @@ def parse_command(text):
     return _query(" ".join(parts), "aqq")
 
 
-def format_reply(ranks: PowerRanks, platform: str) -> str:
-    gap = "  "
-    lines = (
-        f"{ranks.name} {LABELS[platform]}：",
-        gap.join(("金标", ranks.province, str(ranks.province_power))),
-        gap.join(("银标", ranks.city, str(ranks.city_power))),
-        gap.join(("铜标", ranks.area, str(ranks.area_power))),
-    )
-    return "\n".join(lines)
+def _phrase(ctx, ranks, platform):
+    facts = (ranks.name, LABELS[platform], ranks.province, ranks.city, ranks.area,
+             str(ranks.province_power), str(ranks.city_power), str(ranks.area_power),
+             "金标", "银标", "铜标")
+    usage = None
+    path = getattr(ctx, "_usage_path", None)
+    if path is not None:
+        try:
+            usage = open_usage(path)
+        except (OSError, ValueError):
+            usage = None
+    return phrase_text(getattr(ctx, "phrase_config_path", None), facts, usage, ctx.logger)
 
 
 def _count_map(value):
@@ -375,5 +380,5 @@ class Plugin:
             ctx.logger.warning("战力查询失败")
             _reply(ctx, message, FAILURE_TEXT)
             return
-        if _reply(ctx, message, format_reply(ranks, parsed.platform)) is not False and not exempt:
+        if _reply(ctx, message, _phrase(ctx, ranks, parsed.platform)) is not False and not exempt:
             self.quota.add(message.chat_id, sender)

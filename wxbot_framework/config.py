@@ -36,6 +36,8 @@ def initialize_configs(directory):
         created.append(destination.name)
     if ensure_decision_config(directory):
         created.append("decision_config.json")
+    if ensure_phrase_config(directory):
+        created.append("phrase_config.json")
     if ensure_memory_config(directory):
         created.append("memory_config.json")
     return created
@@ -69,6 +71,23 @@ def ensure_decision_config(directory, template=None):
         return False
     if legacy is not None:
         llm_path.write_text(json.dumps(llm_raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return True
+
+
+def ensure_phrase_config(directory, template=None):
+    """补上战力口语配置。没有文件时从示例拷一份，不覆盖已有配置。"""
+    directory = Path(directory)
+    destination = directory / "phrase_config.json"
+    if destination.exists():
+        return False
+    template_path = Path(template) if template else directory / "phrase_config.example.json"
+    if not template_path.is_file():
+        return False
+    try:
+        with destination.open("x", encoding="utf-8", newline="\n") as output:
+            output.write(template_path.read_text(encoding="utf-8-sig"))
+    except FileExistsError:
+        return False
     return True
 
 
@@ -117,6 +136,9 @@ class ConfigStore:
         decision_file = data.get("decision_config_file", "decision_config.json")
         if not isinstance(decision_file, str) or not decision_file.strip() or "\0" in decision_file:
             raise ValueError("decision_config_file 应为决策模型配置文件路径")
+        phrase_file = data.get("phrase_config_file", "phrase_config.json")
+        if not isinstance(phrase_file, str) or not phrase_file.strip() or "\0" in phrase_file:
+            raise ValueError("phrase_config_file 应为战力口语配置文件路径")
         members_file = data.get("members_config_file")
         if members_file is not None and (not isinstance(members_file, str) or not members_file.strip() or "\0" in members_file):
             raise ValueError("members_config_file 应为成员配置文件路径或 null")

@@ -1,0 +1,7 @@
+{
+  "enabled": false,
+  "base_url": "",
+  "api_key": "",
+  "model": "Doubao-Seed-2.0-mini",
+  "timeout_seconds": 8
+}

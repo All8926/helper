@@ -21,7 +21,7 @@ from wxbot_framework.text import own_group_command
 
 ROOM = "12345678@chatroom"
 SENDER = "wxid_user"
-GOLDEN = "孙悟空 安卓Q区：\n金标  天津市  11297\n银标  雄安新区  8053\n铜标  什背乡  1351"
+GOLDEN = "孙悟空在安卓Q区，金标最低是天津市 11297，银标最低是雄安新区 8053，铜标最低是什背乡 1351。"
 USAGE = "用法：/战力查询 英雄名 [区]\n例如：/战力查询 孙悟空 安卓Q区"
 MISSING = "没有找到这个英雄。"
 FAILURE = "战力查询暂时失败，请稍后再试。"
@@ -34,7 +34,7 @@ URLS = {
 
 
 def card(label, name="孙悟空", province=11297, city=8053, area=1351):
-    return f"{name} {label}：\n金标  天津市  {province}\n银标  雄安新区  {city}\n铜标  什背乡  {area}"
+    return f"{name}在{label}，金标最低是天津市 {province}，银标最低是雄安新区 {city}，铜标最低是什背乡 {area}。"
 
 
 def payload(**overrides):
@@ -482,6 +482,65 @@ class HeroPowerTests(unittest.TestCase):
                          json.loads((self.root / "hero_power.json").read_text(encoding="utf-8"))["counts"].get(ROOM, {}).get(SENDER))
         saved = json.loads((self.root / "hero_power.json").read_text(encoding="utf-8"))
         self.assertEqual(saved["counts"], {ROOM: {"wxid_other": 1}})
+
+    def test_phrase_rewrite_keeps_the_facts_and_counts_toward_today(self):
+        from wxbot_framework.token_usage import open_usage
+        plugin, ctx = self.make()
+        ctx.phrase_config_path = self.root / "phrase_config.json"
+        ctx.phrase_config_path.write_text(json.dumps({
+            "enabled": True, "base_url": "https://llm.example.test/v1", "api_key": "secret",
+            "model": "Doubao-Seed-2.0-mini", "timeout_seconds": 8}), encoding="utf-8")
+        spoken = "孙悟空在安卓Q区这边，金标最低是天津市 11297，银标最低是雄安新区 8053，铜标最低是什背乡 1351。"
+        body = {"choices": [{"message": {"content": spoken}}],
+                "usage": {"prompt_tokens": 11, "completion_tokens": 19, "total_tokens": 30}}
+        opener = opener_for(payload())
+        with self.network(opener), patch("wxbot_framework.phrase.post_json", return_value=body) as post:
+            plugin.on_message(self.msg("/战力查询 孙悟空"), ctx)
+        self.assertEqual(ctx.sent[-1], spoken)
+        self.assertEqual(post.call_args.args[0], "https://llm.example.test/v1/chat/completions")
+        sent = json.dumps(post.call_args.args[1], ensure_ascii=False)
+        self.assertNotIn("人格", sent)
+        self.assertIn("天津市", sent)
+        self.assertIn("11297", sent)
+        view = open_usage(self.root / "token_usage.json").snapshot()
+        self.assertEqual(view["calls"], 1)
+        self.assertEqual(view["total"], 30)
+        entry = view["days"][0]["entries"][0]
+        self.assertEqual(entry["role"], "战力口语")
+        self.assertEqual(entry["model"], "Doubao-Seed-2.0-mini")
+
+    def test_bad_phrase_is_recorded_then_replaced_with_the_plain_sentence(self):
+        plugin, ctx = self.make()
+        ctx.phrase_config_path = self.root / "phrase_config.json"
+        ctx.phrase_config_path.write_text(json.dumps({
+            "enabled": True, "base_url": "https://llm.example.test/v1", "api_key": "secret",
+            "model": "Doubao-Seed-2.0-mini", "timeout_seconds": 8}), encoding="utf-8")
+        body = {"choices": [{"message": {"content": "孙悟空挺低的。"}}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}}
+        opener = opener_for(payload())
+        with self.network(opener), patch("wxbot_framework.phrase.post_json", return_value=body):
+            with self.assertLogs("hero_power_test", level="INFO") as logs:
+                plugin.on_message(self.msg("/战力查询 孙悟空"), ctx)
+        self.assertEqual(ctx.sent[-1], GOLDEN)
+        self.assertIn("战力口语改写未采用", "\n".join(logs.output))
+        from wxbot_framework.token_usage import open_usage
+        self.assertEqual(open_usage(self.root / "token_usage.json").snapshot()["calls"], 1)
+
+    def test_full_daily_model_quota_skips_the_rewrite(self):
+        from wxbot_framework.token_usage import open_usage
+        plugin, ctx = self.make()
+        book = open_usage(self.root / "token_usage.json")
+        book.set_limits(1, 0)
+        book.record({"usage": {"prompt_tokens": 1, "completion_tokens": 0, "total_tokens": 1}}, "seed", role="对话")
+        ctx.phrase_config_path = self.root / "phrase_config.json"
+        ctx.phrase_config_path.write_text(json.dumps({
+            "enabled": True, "base_url": "https://llm.example.test/v1", "api_key": "secret",
+            "model": "Doubao-Seed-2.0-mini", "timeout_seconds": 8}), encoding="utf-8")
+        opener = opener_for(payload())
+        with self.network(opener), patch("wxbot_framework.phrase.post_json", side_effect=AssertionError("不应调用")):
+            plugin.on_message(self.msg("/战力查询 孙悟空"), ctx)
+        self.assertEqual(ctx.sent[-1], GOLDEN)
+        self.assertEqual(book.snapshot()["calls"], 1)
 
     def test_on_load_accepts_an_empty_config_and_room_options_reject_bad_limits(self):
         Plugin().on_load(Context({}, None))

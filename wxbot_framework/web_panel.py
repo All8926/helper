@@ -16,6 +16,7 @@ import threading
 import time
 
 from .config import (ConfigStore, account_is_unbound, ensure_decision_config, ensure_memory_config,
+                      ensure_phrase_config,
                      initialize_configs, validate_name)
 from .locking import InstanceLock
 from .panel_common import PanelError as PanelError, redact as redact, redact_full
@@ -99,6 +100,7 @@ class PanelController:
                     with target.open('x', encoding='utf-8') as output:
                         output.write((self.root / (stem + '.example.json')).read_text(encoding='utf-8-sig'))
         ensure_decision_config(self.workspace, self.root / 'decision_config.example.json')
+        ensure_phrase_config(self.workspace, self.root / 'phrase_config.example.json')
         ensure_memory_config(self.workspace, self.root / 'memory_config.example.json')
         self.store = ConfigStore(self.workspace / 'bot_config.json')
         self.plugin_sources = PluginSources(self.root / 'plugins', self.workspace)
@@ -129,6 +131,7 @@ class PanelController:
                     ('tts', 'tts_config_file', 'tts_config.json'),
                     ('decision', 'decision_config_file', 'decision_config.json'),
                     ('memory', 'memory_config_file', 'memory_config.json'),
+                    ('phrase', 'phrase_config_file', 'phrase_config.json'),
                     ('members', 'members_config_file', 'members_config.json')]
                 if config.get(field, default) is not None}
 
@@ -320,6 +323,10 @@ class PanelController:
         raw_models = {}
         for name, path in paths.items():
             value = deepcopy(read_json(path))
+            if name == 'phrase':
+                from .phrase import public_phrase
+                result[name] = public_phrase(value)
+                continue
             if name in ('llm', 'tts', 'decision', 'memory'):
                 raw_models[name] = value
                 if name == 'decision':
@@ -428,6 +435,16 @@ class PanelController:
                     changes[paths[name]] = active
             if library is not None:
                 changes[profiles_path] = library
+            if 'phrase' in data:
+                incoming = data['phrase']
+                if 'phrase' not in paths or not isinstance(incoming, dict):
+                    raise PanelError('战力口语配置格式不正确')
+                from .phrase import merge_phrase
+                stored = read_json(paths['phrase']) if paths['phrase'].is_file() else {}
+                try:
+                    changes[paths['phrase']] = merge_phrase(stored, incoming)
+                except ValueError as error:
+                    raise PanelError(str(error)) from error
             if any(key in data for key in ('groups', 'group_names', 'history_enabled')):
                 if 'members' not in paths:
                     raise PanelError('请先在主配置设置 members_config_file')
