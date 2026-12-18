@@ -1,4 +1,4 @@
-"""战力查询的口语改写。不用人格提示词，只把已经查到的六个事实说成一句话。"""
+"""战力查询的口语改写。先排好固定格式，再交给模型说成一句口语。不用人格提示词。"""
 from __future__ import annotations
 
 import json
@@ -10,14 +10,24 @@ from .llm import LLMError, acceptable_url, post_json
 DEFAULT_MODEL = "Doubao-Seed-2.0-mini"
 ROLE = "战力口语"
 _SYSTEM = (
-    "你只把战力查询结果说成一句口语。英雄名、区名、三个地名和三个战力数字必须原样出现，"
-    "不能改、不能换算、不能省略。不要加别的数字，不要用列表或标题。只输出这一句话。"
+    "下面是一段固定格式的战力结果。请改写成一句口语，像在群里跟朋友说。"
+    "英雄名、区名、三个地名和三个数字必须原样保留，不能改、不能漏、不能换算。"
+    "不要用列表或标题。只输出这一句。"
 )
 
 
 def spoken_line(name, label, province, province_power, city, city_power, area, area_power):
     return (f"{name}在{label}，金标最低是{province} {province_power}，"
             f"银标最低是{city} {city_power}，铜标最低是{area} {area_power}。")
+
+
+def card_text(name, label, province, province_power, city, city_power, area, area_power):
+    return "\n".join((
+        f"{name} {label}：",
+        f"金标  {province}  {province_power}",
+        f"银标  {city}  {city_power}",
+        f"铜标  {area}  {area_power}",
+    ))
 
 
 def normalize_phrase(raw):
@@ -96,7 +106,7 @@ def _load(path):
 
 
 def _facts(name, label, province, province_power, city, city_power, area, area_power):
-    return (name, label, province, city, area, str(province_power), str(city_power), str(area_power), "金标", "银标", "铜标")
+    return (name, label, province, city, area, str(province_power), str(city_power), str(area_power))
 
 
 def _choice(result):
@@ -163,8 +173,9 @@ def _endpoint(base_url):
 def phrase_text(path, facts, usage=None, logger=None):
     """返回要发出的一句话。配置关闭、额度已满或改写不合格时用人话模板。"""
     log = logger or logging.getLogger("Phrase")
-    name, label, province, city, area, gold, silver, bronze, *_labels = facts
+    name, label, province, city, area, gold, silver, bronze = facts
     plain = spoken_line(name, label, province, gold, city, silver, area, bronze)
+    source = card_text(name, label, province, gold, city, silver, area, bronze)
     config = _load(path)
     if not config["enabled"]:
         return plain
@@ -177,12 +188,7 @@ def phrase_text(path, facts, usage=None, logger=None):
         "max_tokens": 200,
         "messages": [
             {"role": "system", "content": _SYSTEM},
-            {"role": "user", "content": json.dumps({
-                "hero": name, "region": label,
-                "gold_place": province, "gold_power": gold,
-                "silver_place": city, "silver_power": silver,
-                "bronze_place": area, "bronze_power": bronze,
-            }, ensure_ascii=False)},
+            {"role": "user", "content": source},
         ],
     }
     try:

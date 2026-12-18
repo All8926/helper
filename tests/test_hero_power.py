@@ -490,7 +490,7 @@ class HeroPowerTests(unittest.TestCase):
         ctx.phrase_config_path.write_text(json.dumps({
             "enabled": True, "base_url": "https://llm.example.test/v1", "api_key": "secret",
             "model": "Doubao-Seed-2.0-mini", "timeout_seconds": 8}), encoding="utf-8")
-        spoken = "孙悟空在安卓Q区这边，金标最低是天津市 11297，银标最低是雄安新区 8053，铜标最低是什背乡 1351。"
+        spoken = "孙悟空在安卓Q区的战力，天津市是11297，雄安新区是8053，什背乡是1351。"
         body = {"choices": [{"message": {"content": spoken}}],
                 "usage": {"prompt_tokens": 11, "completion_tokens": 19, "total_tokens": 30}}
         opener = opener_for(payload())
@@ -500,8 +500,9 @@ class HeroPowerTests(unittest.TestCase):
         self.assertEqual(post.call_args.args[0], "https://llm.example.test/v1/chat/completions")
         sent = json.dumps(post.call_args.args[1], ensure_ascii=False)
         self.assertNotIn("人格", sent)
-        self.assertIn("天津市", sent)
-        self.assertIn("11297", sent)
+        self.assertIn("金标  天津市  11297", sent)
+        self.assertIn("银标  雄安新区  8053", sent)
+        self.assertIn("铜标  什背乡  1351", sent)
         view = open_usage(self.root / "token_usage.json").snapshot()
         self.assertEqual(view["calls"], 1)
         self.assertEqual(view["total"], 30)

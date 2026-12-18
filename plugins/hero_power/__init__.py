@@ -139,8 +139,7 @@ def parse_command(text):
 
 def _phrase(ctx, ranks, platform):
     facts = (ranks.name, LABELS[platform], ranks.province, ranks.city, ranks.area,
-             str(ranks.province_power), str(ranks.city_power), str(ranks.area_power),
-             "金标", "银标", "铜标")
+             str(ranks.province_power), str(ranks.city_power), str(ranks.area_power))
     usage = None
     path = getattr(ctx, "_usage_path", None)
     if path is not None:
