@@ -1444,6 +1444,7 @@ $('#tts-form').elements.provider.onchange = event => {
   }
 };
 $('#delay-form').onsubmit=e=>{e.preventDefault();const f=e.target.elements;action(()=>save({text_send_delay:{enabled:f.enabled.checked,characters_per_group:Number(f.characters_per_group.value),min_seconds:Number(f.min_seconds.value),max_seconds:Number(f.max_seconds.value)}}));};
+$('#phrase-form [data-model-test]').onclick = () => testModel('phrase');
 $('#phrase-form').onsubmit = event => {
   event.preventDefault();
   const form = event.target.elements;

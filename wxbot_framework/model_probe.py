@@ -34,7 +34,8 @@ def probe(kind, incoming, stored):
     try:
         if kind == "memory":
             return _probe_memory(incoming, stored)
-        message = {"llm": _probe_llm, "tts": _probe_tts, "decision": _probe_decision}[kind](incoming, stored)
+        message = {"llm": _probe_llm, "tts": _probe_tts, "decision": _probe_decision,
+                   "phrase": _probe_phrase}[kind](incoming, stored)
     except KeyError:
         return {"ok": False, "message": "不支持的模型配置"}
     except (ValueError, LLMError) as error:
@@ -59,6 +60,30 @@ def _probe_llm(incoming, stored):
         payload["max_tokens"] = 128
     client = LLMClient(payload)
     client.chat("只回答 pong。", "ping", thinking=False)
+    return "已连通"
+
+
+def _probe_phrase(incoming, stored):
+    from .llm import post_json
+    from .phrase import merge_phrase
+    draft = dict(stored)
+    for key in ("base_url", "model", "timeout_seconds"):
+        if key in incoming:
+            draft[key] = incoming[key]
+    draft["api_key"] = _kept_key(incoming, stored)
+    draft["enabled"] = True
+    options = merge_phrase({}, draft)
+    if not options["base_url"] or not options["model"] or not options["api_key"]:
+        raise ValueError("请填写接口地址、模型名和密钥")
+    timeout = _cap_timeout(options["timeout_seconds"], 20)
+    url = options["base_url"]
+    if not url.endswith("/chat/completions"):
+        url += "/chat/completions"
+    result = post_json(url, {"model": options["model"], "max_tokens": 16,
+                             "messages": [{"role": "user", "content": "ping"}]},
+                       timeout, options["api_key"], label="战力口语")
+    if not isinstance(result, dict) or not isinstance(result.get("choices"), list) or not result["choices"]:
+        raise LLMError("战力口语响应格式不正确")
     return "已连通"
 
 

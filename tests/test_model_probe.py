@@ -84,6 +84,36 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(seen["url"], "https://example.com/v1/decisions")
         self.assertEqual(seen["key"], "saved-decision")
 
+    def test_phrase_probe_uses_the_saved_key_and_chat_endpoint(self):
+        seen = {}
+
+        def post(url, payload, timeout, api_key, label="大模型"):
+            seen["url"] = url
+            seen["key"] = api_key
+            seen["model"] = payload["model"]
+            seen["label"] = label
+            return {"choices": [{"message": {"content": "pong"}}]}
+
+        with patch("wxbot_framework.llm.post_json", post):
+            result = probe("phrase", {
+                "base_url": "https://llm.example.test/v1", "model": "Doubao-Seed-2.0-mini",
+                "api_key": "", "timeout_seconds": 8, "enabled": False,
+            }, {"api_key": "saved-phrase"})
+        self.assertTrue(result["ok"], result["message"])
+        self.assertEqual(result["message"], "已连通")
+        self.assertEqual(seen["url"], "https://llm.example.test/v1/chat/completions")
+        self.assertEqual(seen["key"], "saved-phrase")
+        self.assertEqual(seen["model"], "Doubao-Seed-2.0-mini")
+        self.assertEqual(seen["label"], "战力口语")
+
+    def test_phrase_probe_reports_a_missing_key_without_a_request(self):
+        result = probe("phrase", {
+            "base_url": "https://llm.example.test/v1", "model": "Doubao-Seed-2.0-mini",
+            "api_key": "", "clear_api_key": True, "timeout_seconds": 8,
+        }, {"api_key": "saved-phrase"})
+        self.assertFalse(result["ok"])
+        self.assertIn("api_key", result["message"])
+
     def test_fish_voice_checks_one_page(self):
         seen = {}
 

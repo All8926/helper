@@ -393,7 +393,7 @@ class PanelController:
         if not isinstance(data, dict):
             raise PanelError('请求必须为 JSON 对象')
         kind = data.get('kind')
-        if kind not in ('llm', 'tts', 'decision', 'memory'):
+        if kind not in ('llm', 'tts', 'decision', 'memory', 'phrase'):
             raise PanelError('不支持的模型配置')
         paths = self._paths(self.store.load())
         path = paths.get(kind)
