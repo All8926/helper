@@ -207,6 +207,42 @@ class HeroPowerTests(unittest.TestCase):
                     self.assertEqual(ctx.sent[-1], GOLDEN)
                     self.assert_request(opener, urlopen, "孙悟空", "aqq")
 
+    def test_chinese_parentheses_query_the_same_hero_as_english(self):
+        cases = (
+            ("/战力查询 元流之子(坦克)", "元流之子(坦克)", "aqq"),
+            ("/战力查询 元流之子（坦克）", "元流之子(坦克)", "aqq"),
+            ("/战力查询 元流之子（法师） iosQ区", "元流之子(法师)", "iqq"),
+            ("/战力查询元流之子（法师）安卓Q区", "元流之子(法师)", "aqq"),
+        )
+        plugin, ctx = self.make()
+        opener = opener_for(payload(name="元流之子(坦克)"))
+        with self.network(opener) as (urlopen, _build):
+            for text, hero, platform in cases:
+                with self.subTest(text=text):
+                    plugin.on_message(self.msg(text), ctx)
+                    urlopen.assert_not_called()
+                    request = opener.open.call_args.args[0]
+                    query = urllib.parse.parse_qs(urllib.parse.urlsplit(request.full_url).query)
+                    self.assertEqual(query["hero"], [hero])
+                    self.assertEqual(query["type"], [platform])
+
+    def test_rewrite_accepts_chinese_parentheses(self):
+        plugin, ctx = self.make()
+        ctx.phrase_config_path = self.root / "phrase_config.json"
+        ctx.phrase_config_path.write_text(json.dumps({
+            "enabled": True, "base_url": "https://llm.example.test/v1", "api_key": "secret",
+            "model": "Doubao-Seed-2.0-mini", "timeout_seconds": 8}), encoding="utf-8")
+        spoken = "哎跟你们说，元流之子（坦克）安卓Q区的战力哦！天津市金标11297，雄安新区银标8053，什背乡铜标1351！"
+        body = {"choices": [{"message": {"content": spoken}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 11, "completion_tokens": 19, "total_tokens": 30}}
+        opener = opener_for(payload(name="元流之子(坦克)"))
+        with self.network(opener), patch("wxbot_framework.phrase.post_json", return_value=body):
+            plugin.on_message(self.msg("/战力查询 元流之子（坦克）"), ctx)
+        self.assertEqual(ctx.sent[-1], spoken)
+        request = opener.open.call_args.args[0]
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(request.full_url).query)
+        self.assertEqual(query["hero"], ["元流之子(坦克)"])
+
     def test_unknown_region_word_stays_inside_the_hero(self):
         plugin, ctx = self.make()
         opener = opener_for(payload(name="齐天大圣"))

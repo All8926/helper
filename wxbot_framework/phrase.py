@@ -10,8 +10,8 @@ from .llm import LLMError, acceptable_url, post_json
 DEFAULT_MODEL = "Doubao-Seed-2.0-mini"
 ROLE = "战力口语"
 _SYSTEM = (
-    "下面是一段固定格式的战力结果。请改写成一句口语，像在群里跟朋友说。"
-    "英雄名、区名、三个地名和三个数字必须原样保留，不能改、不能漏、不能换算。"
+    "下面是一段固定格式的战力结果。请改写成一句口语化的话语。"
+    "英雄名、区名、三个地名和三个数字必须保留，不能改、不能漏、不能换算。括号用中文或英文都可以。"
     "不要用列表或标题。只输出这一句。"
 )
 
@@ -147,6 +147,10 @@ def _preview(text):
     return line or "（空）"
 
 
+def _fold_parens(text):
+    return text.replace("（", "(").replace("）", ")")
+
+
 def _reject_reason(text, kind, finish, facts):
     state = f"finish={finish or '无'}"
     if kind == "reasoning":
@@ -158,7 +162,8 @@ def _reject_reason(text, kind, finish, facts):
     size = len(text.encode("utf-8"))
     if size > 1023:
         return f"正文过长（{size} 字节），{state}；模型原文：{_preview(text)}"
-    missing = [item for item in facts if item and item not in text]
+    folded = _fold_parens(text)
+    missing = [item for item in facts if item and _fold_parens(item) not in folded]
     if missing:
         return f"缺少 {'、'.join(missing)}，{state}；模型原文：{_preview(text)}"
     return ""

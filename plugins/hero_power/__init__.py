@@ -96,6 +96,11 @@ def normalize_region(token):
     return "".join(ch for ch in folded if not ch.isspace())
 
 
+def normalize_hero(hero):
+    """中文括号和英文括号查的是同一个英雄。接口用的是英文括号。"""
+    return hero.replace("（", "(").replace("）", ")")
+
+
 def _valid_hero(hero):
     if not isinstance(hero, str) or not 1 <= len(hero) <= 32:
         return False
@@ -103,6 +108,7 @@ def _valid_hero(hero):
 
 
 def _query(hero, platform):
+    hero = normalize_hero(hero)
     if _valid_hero(hero):
         return PowerQuery(hero, platform)
     return USAGE
