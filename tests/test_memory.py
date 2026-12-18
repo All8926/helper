@@ -70,6 +70,49 @@ class PureTests(unittest.TestCase):
         self.assertTrue(long.startswith(preview))
         self.assertEqual(body["core"], [])
 
+        day = json.loads(_payload([
+            {"id": 1, "sender_id": "a", "speaker": "甲", "bot": False, "day": "2026-10-10", "text": "火锅"},
+            {"id": 2, "sender_id": "a", "speaker": "甲", "bot": True, "day": "2026-10-10", "text": "好"},
+            {"id": 3, "sender_id": "b", "speaker": "乙", "bot": False, "day": "2026-10-10", "text": "我也去"},
+        ], "", [], []))
+        self.assertEqual(list(day), ["round_dates", "summary", "core", "related", "people", "messages"])
+        self.assertEqual(day["round_dates"], ["2026-10-10"])
+        self.assertEqual(day["people"], [
+            {"sender_id": "a", "speaker": "甲"},
+            {"sender_id": "b", "speaker": "乙"},
+        ])
+        self.assertEqual([list(person) for person in day["people"]], [["sender_id", "speaker"]] * 2)
+        self.assertEqual(day["messages"], [
+            {"id": 1, "person": 0, "bot": False, "text": "火锅"},
+            {"id": 2, "person": 0, "bot": True, "text": "好"},
+            {"id": 3, "person": 1, "bot": False, "text": "我也去"},
+        ])
+        self.assertEqual([list(message) for message in day["messages"]], [["id", "person", "bot", "text"]] * 3)
+
+        renamed = json.loads(_payload([
+            {"id": 1, "sender_id": "a", "speaker": "甲", "bot": False, "day": "2026-10-10", "text": "一"},
+            {"id": 2, "sender_id": "a", "speaker": "甲二", "bot": False, "day": "2026-10-10", "text": "二"},
+        ], "", [], []))
+        self.assertEqual(renamed["people"], [
+            {"sender_id": "a", "speaker": "甲"},
+            {"sender_id": "a", "speaker": "甲二"},
+        ])
+        self.assertEqual([message["person"] for message in renamed["messages"]], [0, 1])
+        self.assertTrue(all("date" not in message for message in renamed["messages"]))
+
+        split = json.loads(_payload([
+            {"id": 4, "sender_id": "a", "speaker": "甲", "bot": False, "day": "2026-10-11", "text": "明天"},
+            {"id": 5, "sender_id": "a", "speaker": "甲", "bot": False, "day": "2026-10-10", "text": "今天"},
+        ], "", [], []))
+        self.assertEqual(split["round_dates"], ["2026-10-10", "2026-10-11"])
+        self.assertEqual(split["people"], [{"sender_id": "a", "speaker": "甲"}])
+        self.assertEqual(split["messages"], [
+            {"id": 4, "person": 0, "bot": False, "date": "2026-10-11", "text": "明天"},
+            {"id": 5, "person": 0, "bot": False, "date": "2026-10-10", "text": "今天"},
+        ])
+        self.assertEqual([list(message) for message in split["messages"]],
+                         [["id", "person", "bot", "date", "text"]] * 2)
+
     def test_old_diary_cannot_be_changed_or_removed(self):
         known = {"old": {"id": "old", "layer": "archive", "title": "2026-01-01 旧事", "content": "爬山"}}
         raw = json.dumps({"ops": [{"op": "delete", "id": "old"},
