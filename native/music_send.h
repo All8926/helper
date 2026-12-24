@@ -41,11 +41,23 @@ static bool set_music_string(SmallString* string, const char* text) {
     if (!length || length >= 16000 || string->capacity != 15 || string->length != 0) return false;
     if (length < 16) return set_inline(string, text);
     using Allocate = void* (__fastcall*)(size_t);
-    char* buffer = static_cast<char*>(reinterpret_cast<Allocate>(core_address(core_base, 0x74ab89c))(length + 1));
-    if (!buffer) return false;
-    std::memcpy(buffer, text, length + 1);
-    std::memcpy(string->data, &buffer, sizeof(buffer));
-    string->length = string->capacity = length;
+    const auto allocate = reinterpret_cast<Allocate>(core_address(core_base, 0x74ab89c));
+    // WeChat 字符串在 capacity+1 >= 4096 时走 32 字节对齐分配，释放时从指针前 8 字节取回原块。
+    const size_t capacity = length | 0xf;
+    char* data = nullptr;
+    if (capacity + 1 >= 4096) {
+        char* raw = static_cast<char*>(allocate(capacity + 0x28));
+        if (!raw) return false;
+        data = reinterpret_cast<char*>((reinterpret_cast<uintptr_t>(raw) + 0x27) & ~uintptr_t(0x1f));
+        *reinterpret_cast<char**>(data - 8) = raw;
+    } else {
+        data = static_cast<char*>(allocate(capacity + 1));
+        if (!data) return false;
+    }
+    std::memcpy(data, text, length + 1);
+    std::memcpy(string->data, &data, sizeof(data));
+    string->length = length;
+    string->capacity = capacity;
     return true;
 }
 
@@ -57,10 +69,11 @@ static void music_write_report(const MusicTaskLease& lease, const TestResult& re
     const bool success = status == ERROR_SUCCESS && !report.exception &&
         !report.native_status && !report.native_status_high;
     std::fprintf(log, "{\"operation\":\"%s\",\"message_type\":49,\"app_type\":76,\"sent\":%s,"
-        "\"stage\":%lu,\"exception\":%lu,\"status\":%lu,\"native_status\":%u,"
+        "\"stage\":%lu,\"exception\":%lu,\"exception_rva\":\"0x%llx\",\"status\":%lu,\"native_status\":%u,"
         "\"native_status_high\":%u,\"xml_bytes\":%llu,\"completion_success\":%s,\"target\":",
         config.send ? "music_send" : "music_probe", sent ? "true" : "false", report.stage,
-        report.exception, status, report.native_status, report.native_status_high,
+        report.exception, static_cast<unsigned long long>(report.exception_pc ? report.exception_pc - core_base : 0),
+        status, report.native_status, report.native_status_high,
         static_cast<unsigned long long>(std::strlen(config.xml)), success ? "true" : "false");
     write_json_string(log, config.base.target);
     std::fputs(",\"text\":", log);
