@@ -108,10 +108,6 @@ def scheduled_greeting(self, params, ctx):
 | `ctx.send_file(chat_id, path)` | 发送本地文件附件 |
 | `ctx.reply_video(message, path)` | 以微信视频消息回复 MP4 |
 | `ctx.send_video(chat_id, path)` | 以微信视频消息发送 MP4 |
-| `ctx.send_music(chat_id, card)` | 发送网易云音乐卡片，需要 `music.send` |
-| `ctx.reply_music(message, card)` | 在原会话回复音乐卡片 |
-
-音乐卡片发送按微信 4.2.0.12 实现。实机确认前 `music.send` 不会出现在该版本能力列表中。
 | `ctx.reply_emoticon(message, path)` | 回复 GIF 表情 |
 | `ctx.send_emoticon(chat_id, path)` | 发送 GIF 表情 |
 | `ctx.reply_voice(message, path)` | 回复语音条 |

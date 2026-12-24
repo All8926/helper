@@ -13,5 +13,5 @@ class Capability42012Tests(unittest.TestCase):
                         'message.recall', 'group.members.read', 'group.text.mention', 'group.events',
                         'friend.request.receive', 'friend.request.accept'):
             self.assertIn(feature, backend.capabilities)
-        for feature in ('emoticon.send', 'contact.read', 'music.send'):
+        for feature in ('emoticon.send', 'contact.read'):
             self.assertNotIn(feature, backend.capabilities)

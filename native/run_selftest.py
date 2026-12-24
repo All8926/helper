@@ -72,11 +72,6 @@ class FileConfig(TextConfig):
     _fields_ = [("account", c.c_char * 128), ("send", c.c_uint32), ("reserved", c.c_uint32)]
 
 
-class MusicConfig(TextConfig):
-    _fields_ = [("account", c.c_char * 128), ("xml", c.c_char * 16000),
-                ("send", c.c_uint32), ("reserved", c.c_uint32)]
-
-
 class GroupManagementConfig(TextConfig):
     _fields_ = [("account", c.c_char * 128), ("members", c.c_char * 1024),
                 ("operation", c.c_uint32), ("reserved", c.c_uint32)]
@@ -224,32 +219,11 @@ def run(mode, *, pid=None, text="WXNATIVE_TEST_3", keep_loaded=False, preserve_r
         file_path=None, file_probe=False, download_file=None,
         video_path=None, video_duration_seconds=None, video_probe=False,
         group_operation=None, group_members=None, group_probe=False,
-        friend_request=None, friend_probe=False, friend_add=None, friend_add_probe=False, quote_id=None,
-        music_xml=None, music_probe=False):
+        friend_request=None, friend_probe=False, friend_add=None, friend_add_probe=False, quote_id=None):
     dll = Path(bridge_path or DLL).resolve()
     if dll not in (DLL.resolve(), TEXT_DLL.resolve()):
         raise ValueError("不支持的桥接 DLL 路径")
     generic = dll == TEXT_DLL.resolve()
-    if music_xml is not None:
-        if (not generic or mode != "--dispatch" or type(music_probe) is not bool or
-                any(value is not None for value in (mentions, image_path, download_image,
-                    emoticon_path, voice_path, voice_duration_ms, file_path, download_file,
-                    video_path, video_duration_seconds, group_operation, group_members,
-                    friend_request, friend_add, quote_id)) or
-                any((image_probe, emoticon_probe, voice_probe, file_probe, video_probe,
-                     group_probe, friend_probe, friend_add_probe))):
-            raise ValueError("音乐卡片需要通用文本发送，不能与其他发送参数混用")
-        from wxbot_framework.account import validate_account
-        from wxbot_framework.music import MusicError, validate_send_xml
-        account = validate_account(account)
-        try:
-            music_xml = validate_send_xml(music_xml)
-        except MusicError as error:
-            raise ValueError(str(error)) from error
-        if not isinstance(text, str) or not text.strip() or len(text.encode("utf-8")) > 120:
-            raise ValueError("音乐卡片标题应为 1–120 个 UTF-8 字节")
-    elif music_probe:
-        raise ValueError("音乐卡片检查需要 music_xml")
     if quote_id is not None:
         if (not generic or mode != "--dispatch" or
                 any(value is not None for value in (mentions, image_path, download_image,
@@ -420,7 +394,7 @@ def run(mode, *, pid=None, text="WXNATIVE_TEST_3", keep_loaded=False, preserve_r
         from wxbot_framework.emoticons import validate_emoticon_path
         text = str(validate_emoticon_path(emoticon_path))
     elif emoticon_probe or (account is not None and voice_path is None and file_path is None and
-                           not downloading_file and not managing_group and not accepting_friend and not adding_friend and quote_id is None and music_xml is None):
+                           not downloading_file and not managing_group and not accepting_friend and not adding_friend and quote_id is None):
         raise ValueError("表情路径检查和账号参数需要 emoticon_path")
     if image_path is not None:
         if not generic or mode != "--dispatch" or mentions is not None:
@@ -477,8 +451,6 @@ def run(mode, *, pid=None, text="WXNATIVE_TEST_3", keep_loaded=False, preserve_r
             raise RuntimeError("微信核心 DLL 指纹不匹配，拒绝加载")
         if quote_id is not None and build.get('wechat_version') != '4.2.0.12':
             raise RuntimeError("当前微信版本未适配原生引用回复")
-        if music_xml is not None and build.get('wechat_version') != '4.2.0.12':
-            raise RuntimeError("当前微信版本未适配原生音乐卡片发送")
         if downloading and image_type == 4 and build.get('wechat_version') != '4.2.0.12':
             raise RuntimeError('视频 CDN 下载仅适配微信 4.2.0.12')
         if adding_friend and build.get('wechat_version') != '4.2.0.12':
@@ -527,8 +499,6 @@ def run(mode, *, pid=None, text="WXNATIVE_TEST_3", keep_loaded=False, preserve_r
             if file_path is not None:
                 name = ((b"WxInspectVideoPath" if file_probe else b"WxSendVideo") if is_video else
                         (b"WxInspectFilePath" if file_probe else b"WxSendFile"))
-            if music_xml is not None:
-                name = b"WxInspectMusic" if music_probe else b"WxSendMusic"
         export = next(item.address for item in pe.DIRECTORY_ENTRY_EXPORT.symbols if item.name == name)
 
         def allocate(data):
@@ -552,7 +522,7 @@ def run(mode, *, pid=None, text="WXNATIVE_TEST_3", keep_loaded=False, preserve_r
         report_path.parent.mkdir(parents=True, exist_ok=True)
         if len(str(report_path)) >= 260: raise RuntimeError("报告路径超过原生接口长度")
         config = (FriendAddConfig() if adding_friend else FriendRequestConfig() if accepting_friend else GroupManagementConfig() if managing_group else FileDownloadConfig() if downloading_file else FileConfig() if file_path is not None else VoiceConfig() if voice_path is not None else EmoticonConfig() if emoticon_path is not None else ImageDownloadConfig() if downloading else
-                  MusicConfig() if music_xml is not None else QuoteTextConfig() if quote_id is not None else AtTextConfig() if mentions is not None else TextConfig() if generic else Config())
+                  QuoteTextConfig() if quote_id is not None else AtTextConfig() if mentions is not None else TextConfig() if generic else Config())
         config.size, config.pid, config.manager = c.sizeof(config), pid, 0
         config.log_path, config.text = str(report_path), encoded
         if generic and not downloading and not downloading_file:
@@ -596,10 +566,6 @@ def run(mode, *, pid=None, text="WXNATIVE_TEST_3", keep_loaded=False, preserve_r
             config.send = 0 if file_probe else 1
             if is_video:
                 config.reserved = video_duration_seconds
-        if music_xml is not None:
-            config.account = account.encode("ascii")
-            config.xml = music_xml.encode("utf-8")
-            config.send = 0 if music_probe else 1
         config_parameter = allocate(bytes(config))
         exit_code = remote_call(process, loaded[0] + export, config_parameter)
         if mode == "--remove" and exit_code == 0:
@@ -656,12 +622,6 @@ def run(mode, *, pid=None, text="WXNATIVE_TEST_3", keep_loaded=False, preserve_r
                     report.get("sent") is (not file_probe) and
                     report.get("operation") == (("video_probe" if file_probe else "video_send") if is_video else
                                                 ("file_probe" if file_probe else "file_send")))
-            if music_xml is not None:
-                report = result.get("report", {})
-                result["success"] = (result["success"] and report.get("message_type") == 49 and
-                    report.get("app_type") == 76 and report.get("sent") is (not music_probe) and
-                    report.get("operation") == ("music_probe" if music_probe else "music_send") and
-                    report.get("xml_bytes") == len(music_xml.encode("utf-8")))
             if downloading_file:
                 report = result.get("report", {})
                 result["success"] = (result["success"] and report.get("operation") == "file_download" and

@@ -887,24 +887,6 @@ class NativeTextService(NativeFileHelperService):
                 self._check_account(force=True)
                 return self.last_send_result.get("success", False)
 
-    def send_music(self, to_wxid, xml):
-        from wxbot_framework.music import validate_send_xml
-        validate_target(to_wxid)
-        xml = validate_send_xml(xml)
-        with self._calls:
-            if not self._owns_bridge or self._stop.is_set():
-                raise RuntimeError("原生音乐卡片服务没有运行")
-            if self.wechat_version != '4.2.0.12':
-                raise RuntimeError("原生音乐卡片发送仅适配微信 4.2.0.12")
-            self._check_account(force=True)
-            account = validate_account(self.self_wxid)
-            self.last_result = self.last_send_result = self._run(
-                "--dispatch", pid=self.pid, keep_loaded=True,
-                preserve_report=self.preserve_reports, target=to_wxid,
-                text="music", music_xml=xml, account=account)
-            self._check_account(force=True)
-            return self.last_send_result.get("success", False)
-
     def send_video(self, to_wxid, path):
         from wxbot_framework.files import prepare_file
         from wxbot_framework.videos import inspect_video

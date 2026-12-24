@@ -325,27 +325,6 @@ class ServiceFacade:
                     self._check_pending(backend, cancel)
                     return self._sent(backend.send_file(to_wxid, str(file.path)), backend, to_wxid, 49, path=file.path)
 
-    def send_music(self, to_wxid, card, *, expected_session=None, delivery_guard=None):
-        from .music import MusicCard, music_xml
-        validate_target(to_wxid)
-        if not isinstance(card, MusicCard):
-            raise ValueError("音乐卡片类型不正确")
-        xml = music_xml(card)
-        with self._lock:
-            if self._backend is None or not self._available:
-                raise RuntimeError("微信尚未连接")
-            if expected_session is not None and expected_session != self._backend.session_id:
-                raise RuntimeError("消息所属的微信连接已结束，跳过旧会话回复")
-            if not callable(getattr(self._backend, "send_music", None)):
-                raise CapabilityError("当前后端尚未开放音乐卡片发送")
-            backend, cancel = self._backend, self._cancel
-        with self._send_lock:
-            with self._lock:
-                self._check_pending(backend, cancel)
-                with delivery_guard() if delivery_guard is not None else nullcontext():
-                    self._check_pending(backend, cancel)
-                    return self._sent(backend.send_music(to_wxid, xml), backend, to_wxid, 49, text=card.title)
-
     def send_video(self, to_wxid, path, *, expected_session=None, delivery_guard=None):
         validate_target(to_wxid)
         with self._lock:
@@ -677,12 +656,6 @@ class PluginContext:
         return self._service.send_video(chat_id, path, expected_session=expected_session,
                                         delivery_guard=delivery_guard)
 
-    def send_music(self, chat_id, card, *, expected_session=None, delivery_guard=None):
-        if "music.send" not in self.capabilities:
-            raise CapabilityError("当前插件缺少音乐卡片发送能力")
-        return self._service.send_music(chat_id, card, expected_session=expected_session,
-                                        delivery_guard=delivery_guard)
-
     def accept_friend(self, request_id, *, expected_session=None):
         return self._service.accept_friend(request_id, expected_session=expected_session)
 
@@ -769,10 +742,6 @@ class PluginContext:
     def reply_video(self, message, path, *, delivery_guard=None):
         return self._service.send_video(message.chat_id, path, expected_session=message.session_id,
                                         delivery_guard=delivery_guard)
-
-    def reply_music(self, message, card, *, delivery_guard=None):
-        return self.send_music(message.chat_id, card, expected_session=message.session_id,
-                               delivery_guard=delivery_guard)
 
     def reply_voice(self, message, path, *, delivery_guard=None):
         return self._service.send_voice(message.chat_id, path, expected_session=message.session_id,
