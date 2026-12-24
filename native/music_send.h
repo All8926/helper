@@ -61,8 +61,24 @@ static bool set_music_string(SmallString* string, const char* text) {
     return true;
 }
 
+static void music_copy_error(const unsigned char* result, char* output, size_t size) {
+    if (!output || !size) return;
+    output[0] = 0;
+    __try {
+        const auto error = reinterpret_cast<const SmallString*>(result + 8);
+        if (!error->length || error->length >= size || error->capacity < error->length) return;
+        const char* bytes = error->capacity > 15 ?
+            *reinterpret_cast<const char* const*>(error->data) : error->data;
+        if (!bytes) return;
+        std::memcpy(output, bytes, static_cast<size_t>(error->length));
+        output[error->length] = 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        output[0] = 0;
+    }
+}
+
 static void music_write_report(const MusicTaskLease& lease, const TestResult& report,
-                               DWORD status, bool sent) {
+                               DWORD status, bool sent, const char* native_error) {
     FILE* log = nullptr;
     const auto& config = lease.config;
     if (_wfopen_s(&log, config.base.base.log_path, L"wb") != 0 || !log) return;
@@ -78,6 +94,8 @@ static void music_write_report(const MusicTaskLease& lease, const TestResult& re
     write_json_string(log, config.base.target);
     std::fputs(",\"text\":", log);
     write_json_string(log, config.base.base.text);
+    std::fputs(",\"native_error\":", log);
+    write_json_string(log, native_error ? native_error : "");
     std::fputs("}\n", log);
     std::fclose(log);
 }
@@ -86,6 +104,7 @@ static void music_on_task(const MusicTaskLease& lease) {
     const MusicConfig& config = lease.config;
     SharedMessage context{}, provider{}, manager{}, message{};
     alignas(16) unsigned char result[128]{};
+    char native_error[1024]{};
     TestResult report{};
     report.native_status = 0xffffffffu;
     DWORD status = ERROR_GEN_FAILURE;
@@ -143,6 +162,7 @@ static void music_on_task(const MusicTaskLease& lease) {
             transferred = {};
             report.native_status = *reinterpret_cast<const uint32_t*>(result);
             report.native_status_high = *reinterpret_cast<const uint32_t*>(result + 4);
+            music_copy_error(result, native_error, sizeof(native_error));
             sent = !report.native_status && !report.native_status_high;
             report.stage = 94;
             status = sent ? ERROR_SUCCESS : ERROR_GEN_FAILURE;
@@ -155,7 +175,7 @@ static void music_on_task(const MusicTaskLease& lease) {
         guarded_release_shared(&manager, &report);
         guarded_release_shared(&provider, &report);
         guarded_release_shared(&context, &report);
-        music_write_report(lease, report, status, sent);
+        music_write_report(lease, report, status, sent, native_error);
     } __finally { _InterlockedDecrement(&active_callbacks); }
 }
 
