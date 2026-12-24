@@ -6,7 +6,7 @@ from html import escape
 from urllib.parse import urlsplit
 
 APP_ID = "wx8dd6ecd81906fd84"
-APPMSG_TYPE = 3
+APPMSG_TYPE = 76
 MAX_TITLE = 120
 MAX_SINGER = 120
 MAX_LYRIC = 4000
@@ -100,7 +100,7 @@ def validate_send_xml(xml):
     encoded = xml.encode("utf-8")
     if not encoded or len(encoded) >= MAX_XML or "\0" in xml:
         raise MusicError("音乐卡片 XML 超过长度上限")
-    if (not xml.startswith("<appmsg") or f"<type>{APPMSG_TYPE}</type>" not in xml or
+    if (not xml.startswith("<appmsg") or "<type>76</type>" not in xml or
             APP_ID not in xml or "</appmsg>" not in xml):
         raise MusicError("音乐卡片 XML 不是可发送的网易云卡片")
     if any(ord(ch) < 32 and ch not in "\t\n\r" for ch in xml):

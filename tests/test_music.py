@@ -16,7 +16,7 @@ class MusicCardTests(unittest.TestCase):
 
     def test_xml_contains_playable_music_fields(self):
         xml = music_xml(self.card())
-        self.assertIn("<type>3</type>", xml)
+        self.assertIn("<type>76</type>", xml)
         self.assertIn("<title>晴天</title>", xml)
         self.assertIn("<des>周杰伦</des>", xml)
         self.assertIn("<dataurl>https://m10.music.126.net/example.mp3</dataurl>", xml)

@@ -659,7 +659,7 @@ def run(mode, *, pid=None, text="WXNATIVE_TEST_3", keep_loaded=False, preserve_r
             if music_xml is not None:
                 report = result.get("report", {})
                 result["success"] = (result["success"] and report.get("message_type") == 49 and
-                    report.get("app_type") == 3 and report.get("sent") is (not music_probe) and
+                    report.get("app_type") == 76 and report.get("sent") is (not music_probe) and
                     report.get("operation") == ("music_probe" if music_probe else "music_send") and
                     report.get("xml_bytes") == len(music_xml.encode("utf-8")))
             if downloading_file:

@@ -1,6 +1,6 @@
 #pragma once
 
-// 微信 4.2.0.12。复用文本消息对象：正文 +0x758 写入 appmsg XML，类型写成 49/3。
+// 微信 4.2.0.12。复用文本消息对象：正文 +0x758 写入 appmsg XML，类型写成 49/76。
 struct MusicConfig {
     TextConfig base;
     char account[128];
@@ -13,8 +13,7 @@ static_assert(offsetof(MusicConfig, account) == 1688, "Unexpected music account 
 static_assert(offsetof(MusicConfig, xml) == 1816, "Unexpected music xml offset");
 static_assert(offsetof(MusicConfig, send) == 17816, "Unexpected music mode offset");
 
-static constexpr uint64_t native_music_type = (3ull << 32) | 49;
-static constexpr uint32_t native_music_subtype = 3;
+static constexpr uint64_t native_music_type = (76ull << 32) | 49;
 static volatile LONG music_admission = 0;
 
 struct MusicTaskLease {
@@ -27,7 +26,7 @@ struct MusicTaskLease {
 
 static bool music_xml_ready(const char* xml, size_t length) {
     if (!xml || length < 32 || length >= sizeof(MusicConfig::xml)) return false;
-    if (std::strncmp(xml, "<appmsg", 7) || !std::strstr(xml, "<type>3</type>") ||
+    if (std::strncmp(xml, "<appmsg", 7) || !std::strstr(xml, "<type>76</type>") ||
             !std::strstr(xml, "wx8dd6ecd81906fd84") || !std::strstr(xml, "</appmsg>"))
         return false;
     for (size_t index = 0; index < length; ++index) {
@@ -85,7 +84,7 @@ static void music_write_report(const MusicTaskLease& lease, const TestResult& re
     if (_wfopen_s(&log, config.base.base.log_path, L"wb") != 0 || !log) return;
     const bool success = status == ERROR_SUCCESS && !report.exception &&
         !report.native_status && !report.native_status_high;
-    std::fprintf(log, "{\"operation\":\"%s\",\"message_type\":49,\"app_type\":3,\"sent\":%s,"
+    std::fprintf(log, "{\"operation\":\"%s\",\"message_type\":49,\"app_type\":76,\"sent\":%s,"
         "\"stage\":%lu,\"exception\":%lu,\"exception_rva\":\"0x%llx\",\"status\":%lu,\"native_status\":%u,"
         "\"native_status_high\":%u,\"xml_bytes\":%llu,\"completion_success\":%s,\"target\":",
         config.send ? "music_send" : "music_probe", sent ? "true" : "false", report.stage,
@@ -106,7 +105,6 @@ static void music_on_task(const MusicTaskLease& lease) {
     SharedMessage context{}, provider{}, manager{}, message{};
     alignas(16) unsigned char result[128]{};
     char native_error[1024]{};
-    char wire[16128]{};
     TestResult report{};
     report.native_status = 0xffffffffu;
     DWORD status = ERROR_GEN_FAILURE;
@@ -131,18 +129,13 @@ static void music_on_task(const MusicTaskLease& lease) {
                 __leave;
             }
             auto object = static_cast<unsigned char*>(message.object);
-            if (strcpy_s(wire, config.xml) || strcat_s(wire, "<fromusername>") ||
-                    strcat_s(wire, config.account) || strcat_s(wire, "</fromusername>")) {
-                status = ERROR_INVALID_DATA;
-                __leave;
-            }
             if (!set_native_string(reinterpret_cast<SmallString*>(object + 0xb0), config.base.target) ||
-                    !set_music_string(reinterpret_cast<SmallString*>(object + 0x758), wire)) {
+                    !set_music_string(reinterpret_cast<SmallString*>(object + 0x758), config.xml)) {
                 status = ERROR_NOT_ENOUGH_MEMORY;
                 __leave;
             }
             *reinterpret_cast<uint64_t*>(object + 0x118) = native_music_type;
-            *reinterpret_cast<uint64_t*>(object + 0x1c8) = std::strlen(wire);
+            *reinterpret_cast<uint64_t*>(object + 0x1c8) = std::strlen(config.xml);
             if (*reinterpret_cast<const uint64_t*>(object + 0x118) != native_music_type ||
                     !emoticon_account_matches(context, config.account)) {
                 status = ERROR_INVALID_DATA;
