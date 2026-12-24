@@ -1,6 +1,6 @@
 #pragma once
 
-// 微信 4.2.0.12。复用文本消息对象：appmsg XML 以 UTF-16 写入 +0x120，类型写成 49/3。
+// 微信 4.2.0.12。复用文本消息对象：正文 +0x758 写入 appmsg XML，类型写成 49/3。
 struct MusicConfig {
     TextConfig base;
     char account[128];
@@ -34,24 +34,6 @@ static bool music_xml_ready(const char* xml, size_t length) {
         const unsigned char ch = static_cast<unsigned char>(xml[index]);
         if (ch < 32 && ch != '\t' && ch != '\n' && ch != '\r') return false;
     }
-    return true;
-}
-
-static bool set_music_wide_xml(unsigned char* object, const char* xml) {
-    wchar_t wide[16128]{};
-    const int chars = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, xml, -1, wide, 16128);
-    if (chars <= 1) return false;
-    FileWideString view{};
-    view.length = static_cast<uint64_t>(chars - 1);
-    if (view.length < 8) {
-        std::memcpy(view.data, wide, static_cast<size_t>(chars) * sizeof(wchar_t));
-        view.capacity = 7;
-    } else {
-        *reinterpret_cast<wchar_t**>(view.data) = wide;
-        view.capacity = view.length;
-    }
-    using CopyWide = void* (__fastcall*)(void*, const FileWideString*);
-    reinterpret_cast<CopyWide>(core_address(core_base, 0x9b5d0))(object + 0x120, &view);
     return true;
 }
 
@@ -155,8 +137,7 @@ static void music_on_task(const MusicTaskLease& lease) {
                 __leave;
             }
             if (!set_native_string(reinterpret_cast<SmallString*>(object + 0xb0), config.base.target) ||
-                    !set_music_string(reinterpret_cast<SmallString*>(object + 0x758), wire) ||
-                    !set_music_wide_xml(object, wire)) {
+                    !set_music_string(reinterpret_cast<SmallString*>(object + 0x758), wire)) {
                 status = ERROR_NOT_ENOUGH_MEMORY;
                 __leave;
             }

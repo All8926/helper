@@ -21,7 +21,7 @@
 - `file_download.h`：普通文件附件的 CDN 下载，入口为 `WxDownloadFile`；按声明大小和完成大小校验，原始 CDN 参数不写入报告。
 - `file_send.h`：普通文件附件发送，入口为 `WxSendFile` / `WxInspectFilePath`；排队前复制字节，使用微信自己的 InputTemp 路径供上传任务读取。
 - `file_send.h` 也提供 `WxSendVideo` / `WxInspectVideoPath`，仅限已核对指纹的微信 4.2.0.12。文件传输助手和群聊已实测为可播放视频；暂存路径需保留 `.mp4` 后缀。
-- `music_send.h`：微信 4.2.0.12 音乐卡片发送，入口为 `WxSendMusic` / `WxInspectMusic`。复用文本消息对象，把 appmsg XML 以 UTF-16 写入 +0x120，类型写成 49/3。实机确认对方看到可播放卡片之前，不开放 `music.send`。
+- `music_send.h`：微信 4.2.0.12 音乐卡片发送，入口为 `WxSendMusic` / `WxInspectMusic`。复用文本消息对象，把 appmsg XML 写入正文，类型写成 49/3。实机确认对方看到可播放卡片之前，不开放 `music.send`。
 - `friend_receive.h`：独立好友验证接收通道，仅复制实时申请，跳过历史初始化记录；沿用 V3 内存队列。
 - `friend_request.h`：`WxInspectFriendRequest` / `WxAcceptFriendRequest`，核对账号并等待微信原生验证结果；申请凭据不写报告。
 - `friend_add.h`：仅限微信 4.2.0.12，通过共同群来源发送单次好友申请；实机确认对方收到。
