@@ -1,0 +1,19 @@
+{
+  "api": "v1",
+  "default_enabled": false,
+  "description": "点歌：/点歌 歌名，搜索网易云并发送音乐卡片",
+  "requires": [
+    "text.receive",
+    "text.send",
+    "music.send"
+  ],
+  "message_types": [
+    1
+  ],
+  "business": [
+    {
+      "function": "Plugin.reply_song",
+      "label": "发送点歌结果"
+    }
+  ]
+}

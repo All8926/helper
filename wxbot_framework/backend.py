@@ -147,6 +147,9 @@ class NativeTextBackend(NativeFileHelperBackend):
     def send_video(self, chat_id, path):
         return self.raw.send_video(chat_id, path)
 
+    def send_music(self, chat_id, xml):
+        return self.raw.send_music(chat_id, xml)
+
     def friend_requests(self):
         return self.raw.friend_requests()
 

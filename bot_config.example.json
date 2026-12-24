@@ -101,6 +101,10 @@
     },
     "hero_power": {
       "enabled": true
+    },
+    "request_song": {
+      "enabled": true,
+      "cooldown_seconds": 8
     }
   }
 }

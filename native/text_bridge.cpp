@@ -582,6 +582,7 @@ extern "C" __declspec(dllexport) DWORD WINAPI WxGetReceiveStatistics(void* param
 #include "voice_send.h"
 #include "file_download.h"
 #include "file_send.h"
+#include "music_send.h"
 #include "group_management.h"
 #include "friend_request.h"
 #include "friend_add.h"
