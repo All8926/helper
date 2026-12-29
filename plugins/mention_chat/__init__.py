@@ -1,32 +1,32 @@
 """真正艾特机器人、叫到本群别名，或引用机器人的话时，用本群人格回复。
 本群开了未点名回应时，没被点名也可能说话：有人说完并安静几秒，或者到了看群间隔，
-先问决策模型现在该不该说，该说再由对话模型写一句，直接发到群里。"""
+先判断现在该不该说，该说才写一句直接发到群里。配了决策模型就由它判断，没配时对话模型在同一次请求里先打分再写。"""
+import random
 import threading
 import time
-from datetime import datetime
 
 from wxbot_framework import proactive as pro
-from wxbot_framework.chat_tools import chat_tools
+from wxbot_framework.care import CRISIS, asleep_line, care_kind, careful, said_before, start_care
+from wxbot_framework.chat_tools import chat_tools, oldest_id
 from wxbot_framework.decision import Decider
-from wxbot_framework.dialogue import (SING_CRITERIA, SING_QUESTION,
-                                      VOICE_CONTEXT_LINES, VOICE_CRITERIA, VOICE_QUESTION, Dialogue,
-                                      checked_reply, context_note, history_turns,
-                                      attach_output_format, merge_system,
-                                      quote_hint, sees_images,
+from wxbot_framework.dialogue import (FAILED_LINES, SING_CRITERIA, SING_QUESTION,
+                                      VOICE_CONTEXT_LINES, VOICE_CRITERIA, VOICE_QUESTION,
                                       sing_state, singable, transcript_line, voice_state, working_messages)
+from wxbot_framework.group_talk import (IDLE_LINES, TOP_SCORE, answer_turns, echoed, finished, group_system, idle_turns, scored_reply,
+                                        split_manner, stage_direction)
 from wxbot_framework.image_receiver import image_download_pending
 from wxbot_framework.llm import LLMError
-from wxbot_framework.members import BEIJING, SnapshotExpired
+from wxbot_framework.members import SnapshotExpired
 from wxbot_framework.memory import QUERY_CHARS, attach_memory_worker, background_text, release_memory_worker
 from wxbot_framework.pacing import counting_send, describe_send
-from wxbot_framework.personality import PersonalityExpired, personality_text
+from wxbot_framework.personality import PersonalityExpired, related_examples
 from wxbot_framework.quoted import reference
 from wxbot_framework.room_behavior import is_slash_command, persona_world
 from wxbot_framework.sdk import Message
 from wxbot_framework.speech import deliver_model_reply
 from wxbot_framework.tts import TTSError
 from wxbot_framework.summary import CONTROL
-from wxbot_framework.text import own_group_command
+from wxbot_framework.text import group_command
 from wxbot_framework.vision import catalog
 
 WATCH_SECONDS = 2
@@ -59,11 +59,9 @@ class Plugin:
         if message.type == 3:
             self._remember_image(message)
             return
-        if not self._group_text(message):
-            return
         room = message.chat_id
-        if self._addressed(message):
-            self.listener.addressed(room)
+        if self.members.addresses_bot(message):
+            self.listener.answer_started(room)
             quoted = reference(message)
             native = message.data.get("quoted_message_id") if quoted is not None and quoted.kind == "image" else ""
             if native and not self.images.by_id(native) and image_download_pending(native):
@@ -73,51 +71,46 @@ class Plugin:
                 return
             self._answer(message, ctx)
             return
-        if (message.type == 1 and message.sender_id != self.members.account and self._can_hear(message)
-                and self.members.room_unnamed_reply(room)):
-            self.listener.heard(room)
-
-    def _group_text(self, message):
-        return (message.type in (1, 49) and message.is_group and message.chat_id in self.members.groups and
-                "WXBOT_AT_CHAT_PROBE" not in message.text and not message.data.get("bot_generated") and
-                not is_slash_command(message.text))
-
-    def _addressed(self, message):
-        """艾特机器人、正文里出现本群别名、或引用机器人说过的话，都进入同一套回复。斜杠指令留给对应功能。"""
-        if message.type == 49:
-            quoted = reference(message)
-            if quoted is not None and message.text.strip() and self._quotes_bot(message, quoted):
-                return True
-            # 引用文字仍只认机器人自己的话。引用图片时，艾特或别名也算点名。
-            if quoted is None or quoted.kind == "text":
-                return False
-        mentioned = bool(message.data.get("is_at_self") and
-                         self.members.account in message.data.get("at_members", ()))
-        return mentioned or self.members.alias_mentioned(message.chat_id, message.text)
-
-    def _quotes_bot(self, message, quoted):
-        """微信引用带原发言人 ID。对不上时，仍用正文比对机器人最近说过的话。"""
-        sender = message.data.get("quoted_sender_id") or ""
-        if sender and sender == self.members.account:
-            return True
-        return quoted.kind == "text" and self.members.bot_said(message.chat_id, quoted.text)
+        if self._can_hear(message) and self.members.room_unnamed_reply(room):
+            follows = pro.follows_up(self.members.recent_room_lines(room, 600, 8), self.members.account)
+            self.listener.heard(room, wait=pro.FOLLOW_QUIET_SECONDS if follows else pro.QUIET_SECONDS)
 
     def _can_hear(self, message):
+        """别人在群里说的普通话。指令和机器人自己的话不算。"""
         text = " ".join(message.text.split())
-        return bool(text) and not own_group_command(text) and text.split(maxsplit=1)[0] not in CONTROL
+        return bool(message.type in (1, 49) and message.is_group and message.chat_id in self.members.groups and
+                    message.sender_id != self.members.account and not message.data.get("bot_generated") and
+                    text and "WXBOT_AT_CHAT_PROBE" not in text and not is_slash_command(text) and
+                    not group_command(text) and text.split(maxsplit=1)[0] not in CONTROL)
 
     def _answer(self, message, ctx):
+        """answer_started 之后一定走到这里，结束时登记这条已经处理过。"""
+        handled = 0
+        try:
+            handled = self._answer_once(message, ctx)
+        finally:
+            self.listener.answer_done(message.chat_id, handled)
+
+    def _answer_once(self, message, ctx):
+        """返回这次处理到的消息编号。"""
         if _over_limit(ctx):
             self._reply_asleep(message, ctx)
-            return
+            return self.members.message_id(message)
         room = message.chat_id
         personality = ctx.personality(message)
         started = time.perf_counter()
-        guard = None
         try:
             snapshot = self.members.conversation_snapshot(message)
-            prepared = time.perf_counter()
-            guard = lambda: ctx.response_guard(snapshot, personality)
+        except SnapshotExpired:
+            ctx.logger.info("艾特对话已取消：这条消息重复送达，或记录已清空")
+            return 0
+        handled = snapshot.row["id"]
+        if self.members.called_again(snapshot.row):
+            ctx.logger.info("艾特对话 | 群=%s | 同一个人又叫了一次，和后一句一起回", room)
+            return handled
+        prepared = time.perf_counter()
+        guard = lambda: ctx.response_guard(snapshot, personality)
+        try:
             model_seconds, send_seconds, send_detail = self.reply_to_member(message, ctx, snapshot, personality, guard)
             ctx.logger.info("回复耗时 | 群=%s | 人格=%s | 送给模型=%d条 | 窗口=%d条 %.2f秒 | 调用模型 %.2f秒 | 发送 %.2f秒（%s） | 合计 %.2f秒",
                             room, personality.name, len(working_messages(snapshot.messages)), len(snapshot.messages),
@@ -126,12 +119,11 @@ class Plugin:
             ctx.logger.info("艾特对话已取消：记录或人格状态已变更")
         except LLMError as error:
             ctx.logger.warning("艾特对话失败：%.2f秒 | %s", time.perf_counter() - started, error)
-            if guard is None:
-                return
             try:
-                ctx.reply(message, "暂时无法回复，请稍后再艾特我。", delivery_guard=guard)
+                ctx.reply(message, random.choice(FAILED_LINES), delivery_guard=guard)
             except SnapshotExpired:
                 pass
+        return handled
 
     def _reply_asleep(self, message, ctx):
         """到了每日上限就不再叫模型，直接回这一句。"""
@@ -140,17 +132,21 @@ class Plugin:
             snapshot = self.members.conversation_snapshot(message)
             personality = ctx.personality(message)
             guard = lambda: ctx.response_guard(snapshot, personality)
-            if not ctx.reply(message, SLEEP_REPLY, delivery_guard=guard):
+            line = asleep_line(snapshot.current, SLEEP_REPLY)
+            if not ctx.reply(message, line, delivery_guard=guard):
                 ctx.logger.warning("上限提示没有发出 | 群=%s", message.chat_id)
                 return
-            self.listener.bot_spoke(message.chat_id)
             try:
-                self.members.record_bot_reply(message, SLEEP_REPLY)
+                self.members.record_bot_reply(message, line)
             except Exception:
                 ctx.logger.warning("上限提示已发出，但没有写入群流水")
             ctx.logger.info("今日对话已达上限 | 群=%s", message.chat_id)
         except (SnapshotExpired, PersonalityExpired):
             ctx.logger.info("艾特对话已取消：记录或人格状态已变更")
+
+    def _quotes_picture(self, message):
+        quoted = reference(message)
+        return quoted is not None and quoted.kind == "image"
 
     def _quoted_path(self, message):
         """引用图还在本机时返回路径。路径只给程序读文件。"""
@@ -158,11 +154,14 @@ class Plugin:
         native = message.data.get("quoted_message_id") if quoted is not None and quoted.kind == "image" else ""
         return self.images.by_id(native) if native else ""
 
-    def _world(self, name, rows, current=""):
-        texts = [row.get("text") or "" for row in list(rows)[-2:]]
-        if current:
-            texts.append(current)
-        return persona_world(self.members.personalities, name, texts)
+    def _system(self, personality, background, rows, current):
+        """人设之外的系统提示：说话规矩、全局提示词、记忆、世界书和相近的示例。"""
+        texts = [row.get("text") or "" for row in list(rows)[-2:]] + ([current] if current else [])
+        return group_system(
+            self.members.global_prompt,
+            background=background,
+            world=persona_world(self.members.personalities, personality.name, texts),
+            examples=related_examples(self.members.personalities, personality.name, current))
 
     def _answer_later(self, message, ctx, native):
         """引用图还在下载时，文件一到就回复，最多等 5 秒。"""
@@ -177,22 +176,62 @@ class Plugin:
         room = message.chat_id
         speakers = self._speakers(snapshot.messages)
         speakers[snapshot.speaker_name] = message.sender_id
-        tools = chat_tools(ctx.llm, self.members, room, speakers=speakers)
-        reply = Dialogue(ctx.llm_for(message, personality=personality)).reply(
-            snapshot, background=self._background(room, [message.sender_id], snapshot.messages, snapshot.current),
-            tools=tools,
-            system=self.members.global_prompt, limit=self.members.reply_limit,
-            quote=quote_hint(message), quoted_image=self._quoted_path(message),
-            world=self._world(personality.name, snapshot.messages, snapshot.current))
-        reply = personality_text(reply, personality.name)
+        tools = chat_tools(ctx.llm, self.members, room, speakers=speakers,
+                           before_id=oldest_id(working_messages(snapshot.messages)) or snapshot.row["id"])
+        names = self.members.bot_names(room)
+        quoted = self._quoted_path(message) if self._quotes_picture(message) else None
+
+        def turns(**options):
+            return answer_turns(snapshot, client=ctx.llm, bot_id=self.members.account, names=names, quoted_image=quoted,
+                                **options)
+
+        rows = [*snapshot.messages, {**snapshot.row, "speaker": snapshot.speaker_name}]
+        serious = ctx.llm_for(message, personality=personality, plain=True)
+        judging = start_care(
+            ctx.llm, snapshot.current, said_before(snapshot.messages, message.sender_id, self.members.account),
+            lambda system: self._write(serious, system, turns(plain=True), (), room, rows))
+        reply = failed = None
+        try:
+            background, manner = split_manner(
+                self._background(room, [message.sender_id], snapshot.messages, snapshot.current), snapshot.speaker_name, names)
+            system = self._system(personality, background, snapshot.messages, snapshot.current)
+            reply = self._write(ctx.llm_for(message, personality=personality), system, turns(manner=manner), tools, room, rows)
+        except LLMError as error:
+            failed = error
+        care, careful_reply = judging.result()
+        if care:
+            # 带人格写的那句作废。
+            reply = careful_reply
+            ctx.logger.info("认真回复 | 群=%s | 类别=%s", room, care)
+        elif failed is not None:
+            raise failed
         ctx.logger.info("对话正文 | 群=%s | %s", room, reply)
         model_seconds = time.perf_counter() - started
-        if self._sung(message, ctx, reply, delivery_guard):
+        if not care and self._sung(message, ctx, reply, delivery_guard):
             self._note_sent(message, ctx, snapshot, reply)
             return model_seconds, time.perf_counter() - started - model_seconds, "清唱"
         speak = self._voice(ctx, room, snapshot.current, reply, snapshot.messages)
         send_seconds, send_detail = self._deliver(message, ctx, snapshot, reply, delivery_guard, speak)
         return model_seconds, send_seconds, send_detail
+
+    def _write(self, llm, system, turns, tools, room, rows):
+        """写一句点名回复。模型只照抄了聊天记录，或者没写出能发的话时，再问一次。"""
+        names = self._names(room, rows)
+        for last_try in (False, True):
+            raw = llm.chat(system, turns, tools)
+            try:
+                reply = finished(raw, self.members.reply_limit, names)
+            except LLMError:
+                if last_try:
+                    raise
+                continue
+            if not echoed(reply, rows, self.members.account):
+                return reply
+        raise LLMError("模型只照抄了聊天记录")
+
+    def _names(self, room, rows):
+        """可能被模型抄在句首的称呼。"""
+        return tuple(dict.fromkeys((*self.members.bot_names(room), *(row.get("speaker") or "" for row in rows))))
 
     def _remember_image(self, message):
         """下载完成后记下群图片。没点名之前不调用模型。"""
@@ -251,9 +290,8 @@ class Plugin:
         return False
 
     def _note_sent(self, message, ctx, snapshot, reply):
-        self.listener.bot_spoke(message.chat_id)
         try:
-            self.members.record_bot_reply(message, reply)
+            self.members.record_bot_reply(message, reply, reply_to=snapshot.row["id"])
         except Exception:
             ctx.logger.warning("机器人回复已发出，但没有写入群流水")
         try:
@@ -306,77 +344,104 @@ class Plugin:
                 continue
             minutes = self.members.room_glance_minutes(room)
             lines = self.members.recent_room_lines(room, max(minutes, 10) * 60, 12)
-            humans = [row for row in lines if not pro.is_bot(row, bot)]
-            last = humans[-1] if humans else None
+            while lines and pro.is_bot(lines[-1], bot):
+                lines.pop()
+            last = lines[-1] if lines else None
             age = last.get("age_seconds") if last else None
             quiet = isinstance(age, (int, float)) and age >= pro.QUIET_SECONDS
+            direct = self._talking_to_bot(room, lines)
             trigger = self.listener.take(room, minutes=minutes, limit=self.members.room_hourly_limit(room),
-                                         last_id=last["id"] if last else None, quiet=quiet, now=now)
-            if trigger and last is not None:
-                self._speak_up(ctx, room, trigger, last, now=now)
+                                         last_id=last["id"] if last else None, quiet=quiet, direct=direct, now=now)
+            if trigger and last is not None and pro.worth_asking(lines, bot):
+                self._speak_up(ctx, room, trigger, last, direct=direct, now=now)
 
-    def _speak_up(self, ctx, room, trigger, last, *, now=None):
-        """先问决策模型该不该说，该说再由对话模型写一句，直接发到群里。"""
+    def _talking_to_bot(self, room, lines):
+        """没有艾特，但这句是接着跟机器人说的，或者提到了它的名字。"""
+        if not lines:
+            return False
+        text = lines[-1].get("text") or ""
+        return pro.follows_up(lines, self.members.account) or any(name in text for name in self.members.bot_names(room))
+
+    def _wants_to_speak(self, ctx, room, label, chosen, last):
+        """配了决策模型时由它判断。没配或调用失败时返回 None，交给对话模型自己打分。"""
+        transcript = [{**transcript_line(row, current=row is last), "bot": pro.is_bot(row, self.members.account)}
+                      for row in chosen]
+        state = {"trigger": label, "transcript": transcript[-20:], "names": list(self.members.bot_names(room))}
+        return Decider(ctx.llm.decision, logger=ctx.logger).verdict(
+            "speak", pro.SPEAK_QUESTION, (), state,
+            threshold=self.members.room_speak_threshold(room), scale=pro.SPEAK_LEVELS)
+
+    def _speak_up(self, ctx, room, trigger, last, *, direct=False, now=None):
+        """该说才写一句，直接发到群里。生成期间有人点名就作废，让点名回复去接。"""
         if _over_limit(ctx):
             ctx.logger.info("未点名回应 | 群=%s | 今日对话已达上限，不触发", room)
             return
-        bot = self.members.account
         started = time.perf_counter()
+        label = _TRIGGER.get(trigger, trigger)
+        calls = self.listener.calls(room)
         hours, _ = self.members.context_window(room)
         chosen = working_messages(self.members.recent_room_lines(room, hours * 3600, 80))
-        # 只把最新一条人话标成 current，决策模型才知道现在该接哪一句。
-        last_human = next((row for row in reversed(chosen) if not pro.is_bot(row, bot)), None)
-        transcript = [{**transcript_line(row, current=row is last_human), "bot": pro.is_bot(row, bot)}
-                      for row in chosen]
-        label = _TRIGGER.get(trigger, trigger)
-        names = []
-        for alias in self.members.room_aliases(room):
-            if isinstance(alias, str) and alias and alias not in names:
-                names.append(alias)
-        nickname = self.members.group_nickname(self.members.account, room)
-        if isinstance(nickname, str) and nickname and nickname not in names:
-            names.append(nickname)
-        personality_name = self.members.personality(room).name
-        if (isinstance(personality_name, str) and personality_name and personality_name != "默认"
-                and personality_name not in names):
-            names.append(personality_name)
-        state = {"trigger": label, "transcript": transcript[-20:], "names": names}
-        if not Decider(ctx.llm.decision, logger=ctx.logger).yes(
-                "speak", pro.SPEAK_QUESTION, (), state,
-                threshold=self.members.room_speak_threshold(room), scale=pro.SPEAK_LEVELS):
+        cutoff = next((index for index, row in enumerate(chosen) if row["id"] == last["id"]), None)
+        if cutoff is None:
+            return
+        chosen = chosen[:cutoff + 1]
+        last = chosen[-1]
+        care = care_kind(ctx.llm, last.get("text"), said_before(chosen[:-1], last.get("sender_id"), self.members.account))
+        # 有人说不想活时一定接，不看门槛。
+        wanted = True if care == CRISIS else self._wants_to_speak(ctx, room, label, chosen, last)
+        if wanted is None:
+            if ctx.llm.decision["fallback"]["speak"] <= 0:
+                wanted = False
+            elif not direct and not self.listener.may_judge(
+                    room, self.members.room_hourly_limit(room) * pro.JUDGE_PER_LINE, now=now):
+                ctx.logger.info("未点名回应 | 群=%s | 这一小时判断次数已用完", room)
+                return
+        if wanted is False:
             ctx.logger.info("未点名回应 | 群=%s | 触发=%s | 不说 | %.2f秒", room, label, time.perf_counter() - started)
             return
         anchor = self._anchor(room, last)
+        bot = self.members.account
         try:
             personality = ctx.personality(anchor)
-            tools = chat_tools(ctx.llm, self.members, room, speakers=self._speakers(chosen))
-            cutoff = chosen.index(last_human) + 1 if last_human in chosen else len(chosen)
-            shown = chosen[:cutoff]
-            vision = sees_images(ctx.llm)
-            turns = history_turns(shown, bot_id=bot, vision=vision)
-            if not turns or turns[-1]["role"] != "user":
-                ctx.logger.info("未点名回应 | 群=%s | 没有可接的话", room)
-                return
-            turns = attach_output_format(turns)
-            last_is_image = bool(last_human and last_human.get("kind") == "image")
-            note = context_note(datetime.now(BEIJING).date().isoformat(),
-                                background=self._background(room, self._speaker_ids(chosen), shown,
-                                                            (last_human or {}).get("text") or ""),
-                                unnamed=True, focus_image=last_is_image and vision,
-                                blind_image=last_is_image and not vision,
-                                world=self._world(personality.name, shown, (last_human or {}).get("text") or ""))
-            reply = ctx.llm_for(anchor, personality=personality).chat(
-                merge_system(self.members.global_prompt, note), turns, tools)
-            reply = personality_text(checked_reply(pro.clean_reply(reply), self.members.reply_limit), personality.name)
+            names = self.members.bot_names(room)
+            if not (care and wanted):
+                text = last.get("text") or ""
+                # 只是看看要不要接时，不做向量检索。
+                recall = direct or wanted is True
+                background = self._background(room, self._speaker_ids(chosen), chosen if recall else (), text if recall else "")
+                system = self._system(personality, background, chosen, text)
+                turns = idle_turns(chosen, client=ctx.llm, bot_id=bot, names=names, scored=wanted is None)
+                tools = chat_tools(ctx.llm, self.members, room, speakers=self._speakers(chosen),
+                                   before_id=oldest_id(chosen[-IDLE_LINES:])) if direct or wanted else ()
+                reply = ctx.llm_for(anchor, personality=personality).chat(system, turns, tools)
+            if wanted is None:
+                score, reply = scored_reply(reply)
+                threshold = self.members.room_speak_threshold(room)
+                if score / TOP_SCORE < threshold or stage_direction(reply):
+                    ctx.logger.info("未点名回应 | 群=%s | 触发=%s | 想接的程度 %d/3，门槛 %.2f | 不说 | %.2f秒",
+                                    room, label, score, threshold, time.perf_counter() - started)
+                    return
+            if care:
+                turns = idle_turns(chosen, client=ctx.llm, bot_id=bot, names=names)
+                llm = ctx.llm_for(anchor, personality=personality, plain=True)
+                reply = careful(care, lambda system: self._write(llm, system, turns, (), room, chosen))
+                ctx.logger.info("认真回复 | 群=%s | 类别=%s", room, care)
+            else:
+                reply = finished(reply, self.members.reply_limit, self._names(room, chosen))
+                if echoed(reply, chosen, bot):
+                    raise LLMError("模型只照抄了聊天记录")
             ctx.logger.info("对话正文 | 群=%s | %s", room, reply)
         except (LLMError, PersonalityExpired) as error:
             ctx.logger.warning("未点名回应失败：%.2f秒 | %s", time.perf_counter() - started, error)
             self.listener.note_failed(room, now=now)
             return
+        if self.listener.calls(room) != calls:
+            ctx.logger.info("未点名回应 | 群=%s | 有人点名，这句不发了", room)
+            return
         voice_rows = self.members.recent_room_lines(room, hours * 3600, VOICE_CONTEXT_LINES, clip=None)
         guard = lambda: ctx.personality_guard(personality)
         try:
-            if not self._sung(anchor, ctx, reply, guard):
+            if care or not self._sung(anchor, ctx, reply, guard):
                 speak = self._voice(ctx, room, last.get("text"), reply, voice_rows)
                 deliver_model_reply(ctx, anchor, reply, delivery_guard=guard, speak=speak)
         except SnapshotExpired:
@@ -387,9 +452,10 @@ class Plugin:
             ctx.logger.warning("未点名回应没有发出 | 群=%s | %s", room, error)
             self.listener.note_failed(room, now=now)
             return
-        self.listener.bot_spoke(room, beat=True, now=now)
+        if not direct:
+            self.listener.bot_spoke(room, now=now)
         try:
-            self.members.record_bot_reply(anchor, reply)
+            self.members.record_bot_reply(anchor, reply, reply_to=last["id"])
         except Exception:
             ctx.logger.warning("未点名回应已发出，但没有写入群流水")
         ctx.logger.info("未点名回应 | 群=%s | 触发=%s | 已发送 | %.2f秒", room, label, time.perf_counter() - started)

@@ -1,16 +1,23 @@
 """未点名回应：没人点名时，机器人按自己有多想接话来判断。活跃度不进这道题。
 
 有人说完，等群里安静几秒再判断。平时也按看群间隔看一眼。
-两种时机说出去的话，都算进本群每小时上限。点名回复不算。"""
+两种时机说出去的话，都算进本群每小时上限。点名回复，以及刚聊过的人接着跟机器人说的那句，不算。"""
 from __future__ import annotations
 
-import json
+import re
 import threading
 import time
 
+from .mentions import names_someone_else
+
 QUIET_SECONDS = 6
+# 刚跟机器人聊过的人接着说，不用等那么久。
+FOLLOW_QUIET_SECONDS = 3
+FOLLOW_GAP = 180
 HOUR = 3600
 RETRY_SECONDS = 180
+# 没有决策模型时，每说一句最多让对话模型判断这么多次，避免热闹的群一直耗 token。
+JUDGE_PER_LINE = 4
 
 SPEAK_QUESTION = "你已经是这个群里的一员。看着标成 current 的最新一条人话。names 是别人对你的叫法，bot 为 true 的是你自己说过的话。你现在有多想接这一句？"
 SPEAK_LEVELS = (
@@ -21,40 +28,106 @@ SPEAK_LEVELS = (
 )
 
 
+_FILLER = re.compile(
+    r"(?:[嗯哦噢啊呃额哈嘿呵嘻喔昂诶唉呜嘤]+|好+[的吧嘞呀滴]?|行+吧?|okk*|收到|是的?|对+[的啊]?|6+|1+|谢+了?|多谢|笑死(?:我了)?|牛+|赞|"
+    r"\[[^\[\]]{1,8}\]|[\W_]+)+", re.I)
+_FOUR = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]{4}")
+
+
 def is_bot(row, bot_id):
     return bool(row.get("bot") or (bot_id and row.get("sender_id") == bot_id))
 
 
-def clean_reply(value):
-    """压成一行，去掉首尾空白。"""
-    return " ".join(str(value or "").split())
+def _to_someone_else(row):
+    """这句是艾特别人，或者引用了别人的话。"""
+    quote = row.get("quote") or ""
+    return bool(names_someone_else(row.get("text") or "", row.get("bot_label") or "") or
+                quote and not quote.startswith("你「"))
+
+
+def _gap(earlier, later):
+    first, second = earlier.get("age_seconds"), later.get("age_seconds")
+    return first - second if first is not None and second is not None else 0
+
+
+def follows_up(rows, bot_id):
+    """机器人刚回完一个人，这个人没转头找别人，接着又说了一句。"""
+    if not rows or is_bot(rows[-1], bot_id) or _to_someone_else(rows[-1]):
+        return False
+    last, others = rows[-1], 0
+    for row in reversed(rows[:-1]):
+        if is_bot(row, bot_id):
+            return row.get("reply_sender") == last["sender_id"] and _gap(row, last) <= FOLLOW_GAP
+        others += row["sender_id"] != last["sender_id"]
+        if others > 2:
+            return False
+    return False
+
+
+def _just_the_two(humans):
+    """从最后一句往前，只有两个人在说，而且其中有人点了对方的名。"""
+    people, aimed = set(), False
+    for index in range(len(humans) - 1, -1, -1):
+        row = humans[index]
+        if len(people | {row["sender_id"]}) > 2 or _gap(row, humans[-1]) > FOLLOW_GAP:
+            break
+        people.add(row["sender_id"])
+        aimed = aimed or _to_someone_else(row)
+    return aimed and len(people) == 2
+
+
+def worth_asking(rows, bot_id):
+    """不用问模型就知道不该接的，在这里挡掉：应声、斗图、两个人的私聊、正在接龙。"""
+    humans = [row for row in rows if not is_bot(row, bot_id)]
+    if not humans:
+        return False
+    last = humans[-1]
+    if last.get("kind") == "image":
+        return True
+    text = " ".join((last.get("text") or "").split())
+    if not text or _FILLER.fullmatch(text) or _to_someone_else(last):
+        return False
+    if len(humans) > 1 and all(_FOUR.fullmatch(row.get("text") or "") for row in humans[-2:]):
+        return False
+    return not _just_the_two(humans)
 
 
 class RoomListener:
-    """每个群记：机器人上次说话的时间、上次看过的人类发言、
-    最近一小时主动说出去的时间点，以及等人说完再判断的截止时间。"""
+    """每个群一份状态，艾特回复和未点名回应靠它错开，同一句话只会被接一次。
+
+    seen 是已经处理过的最后一条人类发言，busy 是正在生成的点名回复数，calls 是被点名的次数。"""
 
     def __init__(self):
         self._lock = threading.Lock()
         self._rooms = {}
 
     def _state(self, room):
-        return self._rooms.setdefault(room, {"spoke": None, "seen": None, "glanced": None, "beats": [],
-                                             "due": None, "retry_after": None})
+        return self._rooms.setdefault(room, {"seen": None, "glanced": None, "beats": [], "judged": [],
+                                             "due": None, "retry_after": None, "busy": 0, "calls": 0})
 
-    def bot_spoke(self, room, *, beat=False, now=None):
-        """机器人说了一句。beat 为真时，这句算进每小时主动说话上限。"""
-        moment = time.monotonic() if now is None else now
+    def bot_spoke(self, room, now=None):
+        """机器人主动说了一句，算进每小时上限。"""
+        with self._lock:
+            self._state(room)["beats"].append(time.monotonic() if now is None else now)
+
+    def answer_started(self, room):
+        """有人点名，交给点名回复。没判断的那次作废，正在写的插话也不再发。"""
         with self._lock:
             state = self._state(room)
-            state["spoke"] = moment
-            if beat:
-                state["beats"].append(moment)
+            state["due"] = None
+            state["busy"] += 1
+            state["calls"] += 1
 
-    def addressed(self, room):
-        """有人点名，交给点名回复，丢掉还没判断的那次。"""
+    def answer_done(self, room, message_id=0):
+        """点名回复结束，这条和更早的发言都算处理过。"""
         with self._lock:
-            self._state(room)["due"] = None
+            state = self._state(room)
+            state["busy"] = max(0, state["busy"] - 1)
+            state["seen"] = max(state["seen"] or 0, message_id or 0) or None
+
+    def calls(self, room):
+        with self._lock:
+            return self._state(room)["calls"]
 
     def note_failed(self, room, now=None):
         """这次没发出去。歇一会儿再判断，避免连续搜索却不说话。"""
@@ -64,38 +137,52 @@ class RoomListener:
             state["retry_after"] = moment + RETRY_SECONDS
             state["due"] = None
 
-    def heard(self, room, now=None):
+    def heard(self, room, now=None, *, wait=QUIET_SECONDS):
         """群里有人说了一句。等安静几秒再判断要不要接，不限机器人是不是刚说过话。"""
         moment = time.monotonic() if now is None else now
         with self._lock:
-            self._state(room)["due"] = moment + QUIET_SECONDS
+            self._state(room)["due"] = moment + wait
 
-    def take(self, room, *, minutes, limit, last_id, quiet, now=None):
+    def may_judge(self, room, limit, now=None):
+        """这一小时还能不能再让对话模型判断一次。能就记一次。"""
+        moment = time.monotonic() if now is None else now
+        with self._lock:
+            state = self._state(room)
+            state["judged"] = [item for item in state["judged"] if moment - item < HOUR]
+            if len(state["judged"]) >= limit:
+                return False
+            state["judged"].append(moment)
+            return True
+
+    def take(self, room, *, minutes, limit, last_id, quiet, direct=False, now=None):
         """该判断时返回 "hot" 或 "beat"，否则返回 None。
 
-        last_id 是最近一条人类发言的编号，quiet 表示它已经过了防抖时间。"""
+        last_id 是最近一条人类发言的编号，quiet 表示它已经过了防抖时间。
+        direct 表示这句是接着跟机器人说的，不受每小时上限限制。"""
         moment = time.monotonic() if now is None else now
         with self._lock:
             state = self._state(room)
             state["beats"] = [item for item in state["beats"] if moment - item < HOUR]
-            if state["retry_after"] is not None and moment < state["retry_after"]:
+            if state["busy"] or (state["retry_after"] is not None and moment < state["retry_after"]):
                 return None
+            fresh = last_id is not None and last_id > (state["seen"] or 0)
+            allowed = limit > 0 and (direct or len(state["beats"]) < limit)
             if state["due"] is not None:
                 if moment < state["due"]:
                     return None
                 state["due"] = None
-                state["seen"] = last_id
+                if fresh:
+                    state["seen"] = last_id
                 # 安静后再接。这一小时主动说过的话已经到上限时，这次也不接。
-                if len(state["beats"]) >= limit:
-                    return None
-                return "hot"
-            if minutes <= 0 or len(state["beats"]) >= limit:
+                return "hot" if fresh and allowed else None
+            if minutes <= 0 or not allowed:
                 return None
             if state["glanced"] is None:
                 # 刚启动时先记下时间，满一个间隔再看，避免把重启前的聊天当成新发言。
-                state["glanced"], state["seen"] = moment, last_id
+                state["glanced"] = moment
+                state["seen"] = max(state["seen"] or 0, last_id or 0) or None
                 return None
-            if moment - state["glanced"] < minutes * 60 or last_id is None or last_id == state["seen"] or not quiet:
+            if moment - state["glanced"] < minutes * 60 or not fresh or not quiet:
                 return None
             state["glanced"], state["seen"] = moment, last_id
             return "beat"

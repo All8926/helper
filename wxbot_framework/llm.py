@@ -11,7 +11,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
-MAX_TOOL_ROUNDS = 4
+MAX_TOOL_ROUNDS = 2
 TOOL_RESULT_LIMIT = 3000
 
 
@@ -312,6 +312,16 @@ def _assistant_tool_message(message, payload, calls):
     return assistant
 
 
+def _settled(messages, asked):
+    """查够了就把结果写成文字，接在提问后面。记录里留着工具调用时，豆包会无视 tool_choice 一直调下去。"""
+    found = "\n".join(item["content"] for item in messages[asked:] if item["role"] == "tool")
+    note = f"【你刚才查到的】\n{found}\n【查完了，直接说要发的话。】"
+    *before, last = messages[:asked]
+    content = last["content"]
+    content = f"{content}\n\n{note}" if isinstance(content, str) else [*content, {"type": "text", "text": note}]
+    return [*before, {**last, "content": content}]
+
+
 def _run_tool(tools, call):
     """工具出错时把错误交给模型，不中断这次回复。"""
     log = logging.getLogger("LLM")
@@ -586,13 +596,14 @@ class LLMClient:
         return result
 
     def chat(self, system, user, tools=(), *, image=None, thinking=True):
-        """纯文本回复。模型自己决定调不调工具，最多 MAX_TOOL_ROUNDS 轮，之后只要正文。"""
+        """纯文本回复。模型自己决定调不调工具，最多 MAX_TOOL_ROUNDS 轮，之后不再给工具。"""
         log = logging.getLogger("LLM")
         tools = {tool.name: tool for tool in tools}
         payload, wait = self._base_payload(system, user, image, thinking)
         role = "看图" if self._has_image(user, image) else None
         if tools:
             payload["tools"] = [tool.spec() for tool in tools.values()]
+        asked = len(payload["messages"])
         rounds, retried = 0, False
         while True:
             try:
@@ -614,7 +625,9 @@ class LLMClient:
                     payload["messages"].append({"role": "tool", "tool_call_id": call["id"],
                                                 "content": _run_tool(tools, call)})
                 if rounds >= MAX_TOOL_ROUNDS:
-                    payload["tool_choice"] = "none"
+                    payload["messages"] = _settled(payload["messages"], asked)
+                    payload.pop("tools")
+                    tools = {}
                 continue
             content = message.get("content")
             if isinstance(content, str) and content.strip():
@@ -628,6 +641,13 @@ class LLMClient:
                 continue
             suffix = "（只收到思考内容，未取得最终答案）" if _reasoning_text(message) else ""
             raise LLMError("大模型返回了空结果" + suffix)
+
+    def one_word(self, system, user):
+        """只要一个字的判断。不思考，不带工具，几秒没回就算失败。"""
+        payload, wait = self._base_payload(system, user, None, False)
+        payload[self.token_limit_parameter] = 8
+        message, _finish = _choice_message(self._post_json(self.endpoint, payload, min(wait, 8), self._api_key))
+        return str(message.get("content") or "").strip()
 
     def complete_json(self, system, user, image=None, *, thinking=True):
         payload, wait = self._base_payload(system if self.json_mode else system + _JSON_INSTRUCTION,

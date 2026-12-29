@@ -6,13 +6,14 @@ import logging
 import sqlite3
 import threading
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from contextlib import contextmanager
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
 from .account import validate_account
 from .config import validate_name
+from .mentions import bot_at_label, one_line
 from .memory import DIARY_DAYS, SOURCE_CHARS, SOURCE_LINE_CHARS, SOURCE_LINES
 from .room_behavior import (BehaviorError, RESERVED_PERSONALITY,
                             alias_mentioned as name_mentioned, normalize_personalities,
@@ -33,6 +34,15 @@ class SnapshotExpired(RuntimeError):
 
 
 BEIJING = timezone(timedelta(hours=8))
+QUOTE_CHARS = 60
+# 每条消息的来龙去脉：微信编号、引用了谁的哪句、正文里哪个 @ 是机器人、是不是在叫机器人、机器人这句回的是哪条。
+_THREAD_COLUMNS = {
+    "native_id": "TEXT NOT NULL DEFAULT ''",
+    "quote": "TEXT NOT NULL DEFAULT ''",
+    "bot_label": "TEXT NOT NULL DEFAULT ''",
+    "to_bot": "INTEGER NOT NULL DEFAULT 0",
+    "reply_to": "INTEGER NOT NULL DEFAULT 0",
+}
 
 
 @dataclass(frozen=True)
@@ -63,6 +73,8 @@ class ConversationSnapshot:
     speaker_name: str
     messages: tuple
     current: str
+    # 当前这句在库里的记录，带引用、艾特和编号。
+    row: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -284,6 +296,12 @@ class MemberStore:
                 db.execute("ALTER TABLE messages ADD COLUMN media_ref TEXT NOT NULL DEFAULT ''")
             if "image_path" not in message_columns:
                 db.execute("ALTER TABLE messages ADD COLUMN image_path TEXT NOT NULL DEFAULT ''")
+            for name, kind in _THREAD_COLUMNS.items():
+                if name not in message_columns:
+                    db.execute(f"ALTER TABLE messages ADD COLUMN {name} {kind}")
+            # 微信重发同一条消息时，流水里只留一条。
+            db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS messages_by_native
+                ON messages(account, room, native_id) WHERE native_id<>''""")
             if "mode" not in {row["name"] for row in db.execute("PRAGMA table_info(room_voices)")}:
                 db.execute("ALTER TABLE room_voices ADD COLUMN mode TEXT NOT NULL DEFAULT 'always'")
             with db:
@@ -1055,9 +1073,79 @@ class MemberStore:
                 return True
         return False
 
-    def _other_label(self, room):
-        """私聊里的对方没有群昵称时，不用「群友」这个称呼。"""
-        return "对方" if room in self.private_contacts else "群友"
+    def _other_label(self, room, sender_id):
+        """没有昵称时的称呼。群里按出现顺序编号，两个陌生人不会混成一个。"""
+        if room in self.private_contacts:
+            return "对方"
+        number = self._connection().execute("""SELECT COUNT(*) FROM room_members WHERE account=? AND room=? AND rowid<=
+            (SELECT rowid FROM room_members WHERE account=? AND room=? AND wxid=?)""",
+            (self.account, room, self.account, room, sender_id)).fetchone()[0]
+        return f"群友{number}" if number else "群友"
+
+    def bot_names(self, room):
+        """群里的人会怎么叫机器人：别名、群昵称、微信名。人格名只是标签，不算。"""
+        names = [*self.room_aliases(room), self.group_nickname(self.account, room), self.wechat_name(self.account)]
+        return tuple(dict.fromkeys(name for name in names if isinstance(name, str) and name))
+
+    def addresses_bot(self, message):
+        """艾特机器人、正文里出现本群别名、或引用机器人说过的话，都算在叫机器人。"""
+        from .quoted import reference
+        from .room_behavior import is_slash_command
+        if (message.type not in (1, 49) or not message.is_group or message.chat_id not in self.groups or
+                "WXBOT_AT_CHAT_PROBE" in message.text or message.data.get("bot_generated") or
+                is_slash_command(message.text)):
+            return False
+        if message.type == 49:
+            quoted = reference(message)
+            if quoted is not None and message.text.strip() and self._quotes_bot(message, quoted):
+                return True
+            # 引用文字仍只认机器人自己的话。引用图片时，艾特或别名也算点名。
+            if quoted is None or quoted.kind == "text":
+                return False
+        mentioned = bool(message.data.get("is_at_self") and self.account in message.data.get("at_members", ()))
+        return mentioned or self.alias_mentioned(message.chat_id, message.text)
+
+    def _quotes_bot(self, message, quoted):
+        """微信引用带原发言人 ID。对不上时，仍用正文比对机器人最近说过的话。"""
+        sender = message.data.get("quoted_sender_id") or ""
+        if sender and sender == self.account:
+            return True
+        return quoted.kind == "text" and self.bot_said(message.chat_id, quoted.text)
+
+    def _quote_line(self, message):
+        """引用的那句话，写成 作者「原话」。引用机器人时作者写成 你。"""
+        from .quoted import reference
+        quoted = reference(message)
+        if quoted is None:
+            return ""
+        text = " ".join((quoted.text or "").split())
+        if not text:
+            return ""
+        sender = message.data.get("quoted_sender_id") or ""
+        if self._quotes_bot(message, quoted):
+            author = "你"
+        else:
+            author = (self.display_name(sender, message.chat_id) if sender else "") or quoted.author
+        clipped = text if len(text) <= QUOTE_CHARS else text[:QUOTE_CHARS] + "…"
+        return f"{author}「{clipped}」"
+
+    def called_again(self, row):
+        """这个人在这句之后又叫了机器人。前一句并进后一句一起回，不一句一答。"""
+        with self._lock:
+            return self._connection().execute("""SELECT 1 FROM messages WHERE account=? AND room=? AND sender_id=?
+                AND to_bot=1 AND id>? LIMIT 1""",
+                (self.account, row["room"], row["sender_id"], row["id"])).fetchone() is not None
+
+    def _threaded(self, room, row, people):
+        """补上机器人这句回的是谁。people 记住这次已经查过的编号。"""
+        target = row["reply_to"]
+        if target and target not in people:
+            found = self._connection().execute("SELECT sender_id FROM messages WHERE account=? AND room=? AND id=?",
+                                               (self.account, room, target)).fetchone()
+            people[target] = found[0] if found else ""
+        sender = people.get(target, "") if target else ""
+        return {"id": row["id"], "quote": row["quote"], "bot_label": row["bot_label"], "to_bot": bool(row["to_bot"]),
+                "reply_sender": sender, "reply_name": self._context_speaker(room, sender, False) if sender else ""}
 
     def _keeps_history(self, room):
         return room in self.groups or room in self.private_contacts
@@ -1075,11 +1163,13 @@ class MemberStore:
             aliases = (self.room_settings.get(room) or {}).get("aliases") or ()
             return aliases[0] if aliases else "机器人"
         if room in self.private_contacts:
-            return self.private_display_name(sender_id) or self._other_label(room)
-        return self.display_name(sender_id, room) or self._other_label(room)
+            return self.private_display_name(sender_id) or self._other_label(room, sender_id)
+        return self.display_name(sender_id, room) or self._other_label(room, sender_id)
 
     def conversation_snapshot(self, message):
-        """当前会话最近一段时间内、这条消息之前的文字。后来的消息不带入。"""
+        """当前会话最近一段时间内、这条消息之前的文字。后来的消息不带入。
+
+        机器人对更早消息的回复可能在这条消息之后才发出，仍要带上，否则会把别人已经答过的问题再答一遍。"""
         from .summary import CONTROL
         private = self._can_record(message) and message.chat_id not in self.groups
         if message.chat_id not in self.groups and not private:
@@ -1093,16 +1183,17 @@ class MemberStore:
             # 当天已经滚过一次后新加的会话，这里补上缓冲行。
             db.execute("""INSERT INTO chat_buffers(account,room,local_day) VALUES(?,?,?)
                 ON CONFLICT(account,room) DO NOTHING""", (self.account, message.chat_id, day))
-            current = db.execute("""SELECT id FROM messages WHERE account=? AND room=? AND sender_id=?
+            current = db.execute("""SELECT * FROM messages WHERE account=? AND room=? AND sender_id=?
                 AND session_id=? AND sequence=? AND text=? AND received_at>=?
                 ORDER BY id DESC LIMIT 1""", (self.account, message.chat_id, message.sender_id,
                 message.session_id, message.sequence, message.text, since)).fetchone()
             if current is None:
                 raise SnapshotExpired("当前消息已被清空或已超出上下文时间")
-            cursor = db.execute("""SELECT * FROM messages WHERE account=? AND room=? AND id<?
+            cursor = db.execute("""SELECT * FROM messages WHERE account=? AND room=?
+                AND (id<? OR (bot_generated=1 AND reply_to>0 AND reply_to<?))
                 AND received_at>=? ORDER BY id DESC""",
-                (self.account, message.chat_id, current[0], since))
-            previous, budget = [], max(limit - 1, 0)
+                (self.account, message.chat_id, current["id"], current["id"], since))
+            previous, budget, people = [], max(limit - 1, 0), {}
             for row in cursor:
                 if len(previous) >= budget:
                     break
@@ -1110,7 +1201,7 @@ class MemberStore:
                 text = (row["text"] or "").strip()
                 if kind != "image" and (not text or "WXBOT_AT_CHAT_PROBE" in text or text.split(maxsplit=1)[0] in CONTROL):
                     continue
-                item = dict(row)
+                item = {**dict(row), **self._threaded(message.chat_id, row, people)}
                 item["kind"] = kind
                 item["image_path"] = self._open_image_path(row) if kind == "image" else ""
                 item["media_ref"] = self._visible_image_ref(row) if kind == "image" else ""
@@ -1120,12 +1211,12 @@ class MemberStore:
             state = db.execute("SELECT generation FROM chat_buffers WHERE account=? AND room=?",
                                (self.account, message.chat_id)).fetchone()
             if private:
-                speaker = self.private_display_name(message.sender_id) or self._other_label(message.chat_id)
+                speaker = self.private_display_name(message.sender_id)
             else:
                 speaker = member.name if member else self.display_name(message.sender_id, message.chat_id)
-                speaker = speaker or self._other_label(message.chat_id)
+            speaker = speaker or self._other_label(message.chat_id, message.sender_id)
             return ConversationSnapshot(message.chat_id, day, state[0], speaker,
-                                        tuple(reversed(previous)), message.text)
+                                        tuple(reversed(previous)), message.text, dict(current))
 
     @contextmanager
     def delivery_guard(self, snapshot):
@@ -1221,28 +1312,27 @@ class MemberStore:
     def recent_room_lines(self, room, seconds, limit, *, clip=200):
         """最近几分钟的群文本，从旧到新。跳过指令和探测消息。clip 为 None 时不截断正文。"""
         from .summary import CONTROL
-        from .text import own_group_command
+        from .text import group_command
 
         if not self.history_enabled or room not in self.groups:
             return []
         cutoff = (self._now() - timedelta(seconds=max(1, int(seconds)))).astimezone(timezone.utc).isoformat()
         with self._lock:
             rows = self._connection().execute(
-                """SELECT id, sender_id, text, received_at, bot_generated, session_id, sequence, kind, media_ref, image_path
-                   FROM messages WHERE account=? AND room=? AND received_at>=?
+                """SELECT * FROM messages WHERE account=? AND room=? AND received_at>=?
                    ORDER BY id DESC LIMIT ?""",
                 (self.account, room, cutoff, max(1, int(limit)) * 3),
             ).fetchall()
-            chosen = []
+            chosen, people = [], {}
             for row in reversed(rows):
                 kind = row["kind"] or "text"
-                text = " ".join((row["text"] or "").split())
-                if kind != "image" and (not text or "WXBOT_AT_CHAT_PROBE" in text or own_group_command(text)):
+                text = one_line(row["text"])
+                if kind != "image" and (not text or "WXBOT_AT_CHAT_PROBE" in text or group_command(text)):
                     continue
                 if kind != "image" and text.split(maxsplit=1)[0] in CONTROL:
                     continue
                 chosen.append({
-                    "id": row["id"],
+                    **self._threaded(room, row, people),
                     "sender_id": row["sender_id"],
                     "text": text if clip is None else text[:clip],
                     "kind": kind,
@@ -1257,10 +1347,10 @@ class MemberStore:
                 })
         return chosen[-max(1, int(limit)):]
 
-    def search_room_lines(self, room, keyword, days, limit=20):
-        """按关键词查本群最近几天的聊天，从旧到新。跳过指令和探测消息。"""
+    def search_room_lines(self, room, keyword, days, limit=20, *, before_id=None):
+        """按关键词查本群最近几天的聊天，从旧到新。跳过指令和探测消息。给了 before_id 就只查比它更早的。"""
         from .summary import CONTROL
-        from .text import own_group_command
+        from .text import group_command
 
         keyword = " ".join(str(keyword or "").split())[:50]
         if not keyword or not self.history_enabled or not self._keeps_history(room):
@@ -1271,13 +1361,14 @@ class MemberStore:
             rows = self._connection().execute(
                 """SELECT sender_id, text, received_at, bot_generated FROM messages
                    WHERE account=? AND room=? AND received_at>=? AND text LIKE ? ESCAPE '\\'
+                     AND (? IS NULL OR id < ?)
                    ORDER BY id DESC LIMIT ?""",
-                (self.account, room, cutoff, pattern, max(1, int(limit)) * 3),
+                (self.account, room, cutoff, pattern, before_id, before_id, max(1, int(limit)) * 3),
             ).fetchall()
             chosen = []
             for row in rows:
                 text = " ".join((row["text"] or "").split())
-                if not text or "WXBOT_AT_CHAT_PROBE" in text or own_group_command(text):
+                if not text or "WXBOT_AT_CHAT_PROBE" in text or group_command(text):
                     continue
                 if text.split(maxsplit=1)[0] in CONTROL:
                     continue
@@ -1362,14 +1453,24 @@ class MemberStore:
                 db.execute("INSERT OR IGNORE INTO aliases VALUES(?,?,?,?)", (self.account, room, alias, key))
             return self._member(self._row(name, room))
 
-    def record_bot_reply(self, message, text):
-        """把机器人刚发出的回复写进当前会话流水，下次上下文才能看见自己说过的话。"""
+    def record_bot_reply(self, message, text, *, reply_to=0):
+        """把机器人刚发出的回复写进当前会话流水，下次上下文才能看见自己说过的话。reply_to 是它回的那条的编号。"""
         if not isinstance(text, str) or not text.strip():
             return False
+        reply_to = reply_to or self.message_id(message)
         reply = type(message)(text.strip(), message.chat_id, sender_id=self.account,
                               is_group=bool(message.is_group), is_self=True, session_id=message.session_id,
-                              sequence=0, data={"bot_generated": True})
+                              sequence=0, data={"bot_generated": True, "reply_to": reply_to})
         return self.record(reply)
+
+    def message_id(self, message):
+        """这条消息在流水里的编号。没有记录时返回 0。"""
+        with self._lock:
+            row = self._connection().execute("""SELECT id FROM messages WHERE account=? AND room=? AND sender_id=?
+                AND session_id=? AND sequence=? AND text=? ORDER BY id DESC LIMIT 1""",
+                (self.account, message.chat_id, message.sender_id, message.session_id, message.sequence,
+                 message.text)).fetchone()
+            return row[0] if row else 0
 
     def has_bot_message(self, room):
         """这个会话里是否已经有机器人说过的话。"""
@@ -1440,20 +1541,28 @@ class MemberStore:
                     if path:
                         ref = catalog.remember(message.chat_id, message.sender_id,
                                                message.data.get("native_message_id"), path)
+            native = message.data.get("native_message_id")
+            label = bot_at_label(message.text, message.data.get("at_members") or (), self.account,
+                                 self.bot_names(message.chat_id))
             result = db.execute("""INSERT OR IGNORE INTO messages
-                (account,room,sender_id,text,received_at,session_id,sequence,is_self,bot_generated,kind,media_ref,image_path)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (account,room,sender_id,text,received_at,session_id,sequence,is_self,bot_generated,kind,media_ref,image_path,
+                 native_id,quote,bot_label,to_bot,reply_to)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (self.account, message.chat_id, message.sender_id, text,
                  self._now().astimezone(timezone.utc).isoformat(), message.session_id, message.sequence,
-                 int(message.is_self), int(bool(message.data.get("bot_generated"))), kind, ref, path))
+                 int(message.is_self), int(bool(message.data.get("bot_generated"))), kind, ref, path,
+                 str(native) if native else "", self._quote_line(message), label, int(self.addresses_bot(message)),
+                 int(message.data.get("reply_to") or 0)))
             if result.rowcount > 0:
                 return True
             # 同一条图片先以空编号入库时，下载完成后再补上编号和路径。
             if not ref and not path:
                 return False
             updated = db.execute("""UPDATE messages SET kind='image', media_ref=?, image_path=?
-                WHERE account=? AND session_id=? AND sequence=? AND sequence>0 AND media_ref=''""",
-                (ref, path, self.account, message.session_id, message.sequence))
+                WHERE account=? AND media_ref='' AND ((session_id=? AND sequence=? AND sequence>0)
+                    OR (room=? AND native_id=? AND native_id<>''))""",
+                (ref, path, self.account, message.session_id, message.sequence, message.chat_id,
+                 str(native) if native else ""))
             return updated.rowcount > 0
 
     def history(self, name, room=None, *, limit=100, since=None):

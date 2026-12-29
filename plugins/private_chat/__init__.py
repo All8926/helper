@@ -1,18 +1,21 @@
 """名单里的联系人发来私聊文字时，按这个人自己的人格回复。语音、音色和深度思考也按人分开。"""
+import random
 import threading
 import time
 
-from wxbot_framework.chat_tools import private_chat_tools
+from wxbot_framework.care import asleep_line, said_before, start_care
+from wxbot_framework.chat_tools import oldest_id, private_chat_tools
 from wxbot_framework.decision import Decider
-from wxbot_framework.dialogue import (SING_CRITERIA, SING_QUESTION, VOICE_CRITERIA, VOICE_QUESTION,
-                                      Dialogue, quote_hint, sing_state, singable, voice_state)
+from wxbot_framework.dialogue import (FAILED_LINES, SING_CRITERIA, SING_QUESTION, VOICE_CRITERIA, VOICE_QUESTION,
+                                      Dialogue, quote_hint, sing_state, singable, voice_state, working_messages)
 from wxbot_framework.image_receiver import image_download_pending
 from wxbot_framework.llm import LLMError
 from wxbot_framework.members import SnapshotExpired
 from wxbot_framework.memory import QUERY_CHARS, attach_memory_worker, background_text, release_memory_worker
-from wxbot_framework.personality import personality_text
+from wxbot_framework.personality import related_examples
 from wxbot_framework.quoted import reference
 from wxbot_framework.room_behavior import is_slash_command, persona_world
+from wxbot_framework.speech import send_text
 from wxbot_framework.tts import TTSError
 from wxbot_framework.vision import catalog
 
@@ -95,7 +98,7 @@ class Plugin:
             if guard is None:
                 return
             try:
-                ctx.reply(message, "暂时无法回复，请稍后再试。", delivery_guard=guard)
+                ctx.reply(message, random.choice(FAILED_LINES), delivery_guard=guard)
             except SnapshotExpired:
                 pass
 
@@ -106,11 +109,12 @@ class Plugin:
             personality = self.members.private_personality(message.chat_id)
             snapshot = self.members.conversation_snapshot(message)
             guard = lambda: ctx.response_guard(snapshot, personality)
-            if not ctx.reply(message, SLEEP_REPLY, delivery_guard=guard):
+            line = asleep_line(snapshot.current, SLEEP_REPLY)
+            if not ctx.reply(message, line, delivery_guard=guard):
                 ctx.logger.warning("上限提示没有发出 | 私聊=%s", message.chat_id)
                 return
             try:
-                self.members.record_bot_reply(message, SLEEP_REPLY)
+                self.members.record_bot_reply(message, line)
             except Exception:
                 ctx.logger.warning("上限提示已发出，但没有写入流水")
             ctx.logger.info("今日对话已达上限 | 私聊=%s", message.chat_id)
@@ -119,18 +123,34 @@ class Plugin:
 
     def reply_to_friend(self, message, ctx, snapshot, personality, delivery_guard):
         """上下文已准备好，按这个人的语音设置发送回复。"""
-        tools = private_chat_tools(ctx.llm, self.members, message.chat_id)
+        tools = private_chat_tools(ctx.llm, self.members, message.chat_id,
+                                   before_id=oldest_id(working_messages(snapshot.messages)) or snapshot.row["id"])
         texts = [row.get("text") or "" for row in snapshot.messages if row.get("text")]
         if snapshot.current:
             texts.append(snapshot.current)
-        reply = Dialogue(ctx.llm_for(message, personality=personality)).reply(
-            snapshot, background=background_text(
-                self.members, message.chat_id, [message.sender_id], "\n".join(texts)[-QUERY_CHARS:],
-                getattr(self.memory, "config_path", None)), tools=tools,
-            system=self.members.global_prompt, limit=self.members.reply_limit,
-            quote=quote_hint(message), quoted_image=self._quoted_path(message),
-            world=persona_world(self.members.personalities, personality.name, texts[-3:]))
-        reply = personality_text(reply, personality.name)
+        common = {"limit": self.members.reply_limit, "quote": quote_hint(message),
+                  "quoted_image": self._quoted_path(message)}
+        serious = Dialogue(ctx.llm_for(message, personality=personality, plain=True))
+        judging = start_care(
+            ctx.llm, snapshot.current, said_before(snapshot.messages, message.sender_id, self.members.account),
+            lambda system: serious.reply(snapshot, care=system, **common))
+        reply = failed = None
+        try:
+            reply = Dialogue(ctx.llm_for(message, personality=personality)).reply(
+                snapshot, background=background_text(
+                    self.members, message.chat_id, [message.sender_id], "\n".join(texts)[-QUERY_CHARS:],
+                    getattr(self.memory, "config_path", None)), tools=tools, system=self.members.global_prompt,
+                world=persona_world(self.members.personalities, personality.name, texts[-3:]),
+                examples=related_examples(self.members.personalities, personality.name, snapshot.current), **common)
+        except LLMError as error:
+            failed = error
+        care, careful_reply = judging.result()
+        if care:
+            # 带人格写的那句作废。
+            reply = careful_reply
+            ctx.logger.info("认真回复 | 私聊=%s | 类别=%s", message.chat_id, care)
+        elif failed is not None:
+            raise failed
         ctx.logger.info("对话正文 | 私聊=%s | %s", message.chat_id, reply)
         self._send(message, ctx, snapshot, reply, delivery_guard)
         try:
@@ -148,8 +168,7 @@ class Plugin:
             return
         if self._voiced(message, ctx, snapshot, reply, delivery_guard):
             return
-        if not ctx.reply(message, reply, delivery_guard=delivery_guard):
-            raise RuntimeError("私聊回复没有发出")
+        send_text(ctx, message, reply, delivery_guard)
 
     def _speech(self, ctx):
         speech = getattr(ctx, "_speech", None)

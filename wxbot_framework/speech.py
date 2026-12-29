@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 
+from .group_talk import bubbles
 from .members import SnapshotExpired
 from .pacing import note_synth
 from .summary import split_text
@@ -17,6 +18,9 @@ from .tts import BreezeTTS, TTSError, open_tts
 # 链接、代码块不适合念出来。自动模式下选了语音时，最多连续这么条。
 _UNSPEAKABLE = re.compile(r"https?://|www\.\S+|```|`[^`]{6,}`")
 MAX_AUTO_CLIPS = 3
+# 连着发几条时，后一条之前留出打字的时间。
+TYPING_CHAR_SECONDS = 0.08
+TYPING_MAX_SECONDS = 2.5
 
 
 def speech_chunks(text, limit):
@@ -318,21 +322,36 @@ def deliver_model_reply(ctx, message, text, *, display_name=None, delivery_guard
                 return True
         except TTSError as error:
             ctx.logger.warning("语音合成失败，回退文字：%s", error)
+    if display_name is None:
+        send_text(ctx, message, text, delivery_guard)
+        return True
+    first, *rest = bubbles(text)
     # 艾特或叫别名的文字回复先引用原消息。过长时只引用第一段，其余用普通文字续上。
-    if display_name is not None:
-        parts = split_text(text, byte_limit=1023)
-        if parts and _send_quote(ctx, message, parts[0], delivery_guard):
-            for part in parts[1:]:
-                if not ctx.reply(message, part, delivery_guard=delivery_guard):
-                    raise RuntimeError("原生回复发送未成功")
-            return True
-    budget = 1023 if display_name is None else 1023 - len(('@' + display_name + '\u2005\n').encode('utf-8'))
-    for part in split_text(text, byte_limit=budget):
-        sent = (ctx.reply(message, part, delivery_guard=delivery_guard) if display_name is None else
-                ctx.reply_at(message, part, display_name=display_name, delivery_guard=delivery_guard))
-        if not sent:
-            raise RuntimeError("原生回复发送未成功")
+    parts = split_text(first, byte_limit=1023)
+    if parts and _send_quote(ctx, message, parts[0], delivery_guard):
+        _send_plain(ctx, message, parts[1:], delivery_guard)
+    else:
+        budget = 1023 - len(('@' + display_name + '\u2005\n').encode('utf-8'))
+        for part in split_text(first, byte_limit=budget):
+            if not ctx.reply_at(message, part, display_name=display_name, delivery_guard=delivery_guard):
+                raise RuntimeError("原生回复发送未成功")
+    _send_plain(ctx, message, rest, delivery_guard, typing=True)
     return True
+
+
+def send_text(ctx, message, text, delivery_guard=None):
+    """直接发文字。短句换行时分几条发。"""
+    first, *rest = bubbles(text)
+    _send_plain(ctx, message, [first], delivery_guard)
+    _send_plain(ctx, message, rest, delivery_guard, typing=True)
+
+
+def _send_plain(ctx, message, parts, delivery_guard, *, typing=False):
+    for part in parts:
+        if typing and ctx._service.text_delay.enabled:
+            time.sleep(min(TYPING_MAX_SECONDS, 0.5 + TYPING_CHAR_SECONDS * len(part)))
+        if not ctx.reply(message, part, delivery_guard=delivery_guard):
+            raise RuntimeError("原生回复发送未成功")
 
 
 def _send_quote(ctx, message, text, delivery_guard):

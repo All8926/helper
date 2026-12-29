@@ -129,35 +129,40 @@ def web_search_tool(llm):
                  "required": ["query"]}, run)
 
 
-def search_history_tool(members, room, *, scope="本群"):
+def oldest_id(rows):
+    """模型已经看到的最早一条。查历史只查比它更早的，免得把眼前的记录又查一遍。"""
+    return min((row["id"] for row in rows if row.get("id")), default=None)
+
+
+def search_history_tool(members, room, *, scope="本群", before_id=None):
     def run(args):
         keyword = _text_arg(args, "keyword", 50)
         days = _int_arg(args, "days", 7, 1, HISTORY_MAX_DAYS)
-        rows = members.search_room_lines(room, keyword, days, HISTORY_LIMIT)
+        rows = members.search_room_lines(room, keyword, days, HISTORY_LIMIT, before_id=before_id)
         if not rows:
-            return "没有找到相关聊天"
+            return "更早的记录里没有，按眼前的聊天直接回"
         return "\n".join(f"{_moment(row['received_at'])} {row['speaker']}：{row['text']}" for row in rows)
 
-    return Tool("search_history", f"按关键词查{scope}更早的聊天记录，用来回忆之前谁说过什么。",
+    return Tool("search_history", f"查{scope}更早的聊天记录，只在对方问起以前的事、眼前的记录里又没有时用。闲聊和眼前能看到的事不要查。",
                 {"type": "object", "properties": {
                     "keyword": {"type": "string", "description": "关键词，越短越容易命中"},
                     "days": {"type": "integer", "description": f"往前查几天，1 到 {HISTORY_MAX_DAYS}"}},
                  "required": ["keyword"]}, run)
 
 
-def chat_tools(llm, members, room, *, speakers=None):
+def chat_tools(llm, members, room, *, speakers=None, before_id=None):
     """组装这次回复可用的工具。speakers 是称呼到微信 ID 的对照。"""
     tools = []
     if llm.web_search["enabled"]:
         tools.append(web_search_tool(llm))
-    tools.append(search_history_tool(members, room))
+    tools.append(search_history_tool(members, room, before_id=before_id))
     return tools
 
 
-def private_chat_tools(llm, members, room):
+def private_chat_tools(llm, members, room, *, before_id=None):
     """私聊只用联网搜索和本会话更早的记录。长期记忆由程序直接注入。"""
     tools = []
     if llm.web_search["enabled"]:
         tools.append(web_search_tool(llm))
-    tools.append(search_history_tool(members, room, scope="这个私聊"))
+    tools.append(search_history_tool(members, room, scope="这个私聊", before_id=before_id))
     return tools

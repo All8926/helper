@@ -14,12 +14,18 @@ def hero_power_command(text):
     return isinstance(text, str) and text.strip().startswith("/战力查询")
 
 
-def own_group_command(text):
+def group_command(text):
+    """发给功能的指令。四个字的成语只在游戏里算作答，平时是普通聊天，不归这里。"""
     value = text.strip()
-    return bool(hero_power_command(value) or value in GROUP_CONTROL_COMMANDS or FOUR_CHINESE.fullmatch(value) or
+    return bool(hero_power_command(value) or value in GROUP_CONTROL_COMMANDS or
                 value.split(maxsplit=1)[:1] in (["/绑定"], ["/总结"], ["/总结群聊"], ["/切换人格"], ["/清空"],
                                               ["/查看音色"], ["/音色"], ["/切换音色"], ["/语音"], ["/猜"],
                                               ["/开启对话"], ["/关闭对话"], ["/对话活跃度"]))
+
+
+def own_group_command(text):
+    """机器人账号自己在群里发出、仍要交给功能处理的文字。包括接龙和猜成语的四字作答。"""
+    return group_command(text) or bool(FOUR_CHINESE.fullmatch(text.strip()))
 
 
 def validate_target(target):

@@ -1,7 +1,7 @@
 """决策模型：回答程序里的是非题，例如现在该不该说话、这句要不要念出来。
 
 说话也可以按场合打分。分数先换成 0–1，再和门槛比。
-没配置或调用失败时，按页面上为每种决策配置的概率随机给出是或否。"""
+没配置或调用失败时，语音和清唱按页面上配置的概率随机；说话交给对话模型自己判断，概率填 0 表示不说。"""
 from __future__ import annotations
 
 import json
@@ -98,16 +98,22 @@ class Decider:
         self.logger = logger or logging.getLogger("Decision")
 
     def yes(self, name, instructions, criteria, state, *, threshold=0.5, scale=()):
-        """问一道是非题。scale 非空时改成打分，归一化后再和门槛比。返回 True 表示“是”。"""
-        if name not in DECISIONS:
-            raise ValueError("未知的决策名称")
-        outcome = self._ask(name, instructions, criteria, state, scale)
-        if outcome is None:
+        """问一道是非题，返回 True 表示“是”。决策模型不可用时按配置的概率随机。"""
+        answer = self.verdict(name, instructions, criteria, state, threshold=threshold, scale=scale)
+        if answer is None:
             chance = self.options["fallback"][name]
             answer = random.random() < chance
             self.logger.info("决策 | %s | 决策模型不可用，按 %.0f%% 概率随机：%s",
                              name, chance * 100, "是" if answer else "否")
-            return answer
+        return answer
+
+    def verdict(self, name, instructions, criteria, state, *, threshold=0.5, scale=()):
+        """scale 非空时改成打分，归一化后再和门槛比。决策模型不可用时返回 None，由调用方决定。"""
+        if name not in DECISIONS:
+            raise ValueError("未知的决策名称")
+        outcome = self._ask(name, instructions, criteria, state, scale)
+        if outcome is None:
+            return None
         if scale:
             probability, raw = outcome
             answer = probability >= threshold

@@ -4,7 +4,7 @@ import inspect
 from types import MappingProxyType
 
 from .members import SnapshotExpired
-from .room_behavior import fill_card_names
+from .room_behavior import fill_card_names, persona_item
 
 
 @dataclass(frozen=True)
@@ -22,15 +22,7 @@ _EXAMPLE = "【对话示例】"
 _SAMPLE = "<START>"
 _EXAMPLE_KEEP = 2
 _EXAMPLE_FALLBACK = 400
-# 括号和旁白只在最后一条用户消息上说一次。这里留角色、看图和工具，避免同一段规矩送两遍。
-_REPLY_RULES = (
-    "assistant 是你已经说过的话，user 是对方的话。"
-    "只写这次要发出的回复，不加自己的名字，不替别人说，不把对方的话再说一遍。"
-    "表情用 emoji 写进这句话，不要用文字描写自己在发表情。"
-    "用户消息里附上的图才算看见，只讲画面，不提路径，也不说这是图片消息。"
-    "写成「[图片]」或「[图片：原图不在本机]」的是没看见的图，不要装看见。这次没有图片就不要写「[图片]」。"
-    "不调用工具就直接发出，不要说等你查。不需要查就直接回。"
-)
+_RELATED_KEEP = 2
 
 
 def clip_examples(prompt):
@@ -51,55 +43,40 @@ def clip_examples(prompt):
     return head.rstrip() + "\n\n" + _EXAMPLE + "\n" + kept
 
 
-def compose_character(name, prompt):
-    """只组装这个人。这次怎么接话由全局提示词决定。"""
-    text = prompt.strip() if isinstance(prompt, str) else ""
-    body = f"你就是{name}。"
-    if text:
-        return body + "\n\n" + text
-    return body
+def _grams(text):
+    kept = "".join(ch for ch in text.casefold() if ch.isalnum())
+    return {kept[index:index + 2] for index in range(len(kept) - 1)}
 
 
-def _with_rules(task, note):
-    """规矩放在会变动的参考背景前面，日期和记忆变了也不用重发前面那段。"""
-    parts = [task or "直接回应最后一条用户发言。", _REPLY_RULES]
-    if note:
-        parts.append(note)
-    return "\n\n".join(parts)
+def related_examples(personalities, name, text, limit=_RELATED_KEEP):
+    """每轮固定带的两段之外，再挑几段和这句话最像的对话示例。没有像的就不带。"""
+    prompt = persona_item(personalities, name).get("prompt") or ""
+    wanted = _grams(text or "")
+    if _EXAMPLE not in prompt or not wanted:
+        return ""
+    samples = [part.strip() for part in prompt.split(_EXAMPLE, 1)[1].split(_SAMPLE)[1:] if part.strip()]
+    scored = []
+    for order, sample in enumerate(samples[_EXAMPLE_KEEP:]):
+        heard = _grams(sample.splitlines()[0].split("：", 1)[-1].split(":", 1)[-1])
+        shared = len(heard & wanted)
+        if shared:
+            scored.append((-shared / (len(heard) + len(wanted)), order, sample))
+    return "\n".join(fill_card_names(sample, name) for _, _, sample in sorted(scored)[:limit])
 
 
 def system_with_personality(system, state, prompts=None, *, plain=False, card_system=""):
-    """有人格时，角色卡系统提示在最前，人设在后，全局提示词决定这次接谁、查不查、写多长。"""
-    raw = system.strip() if isinstance(system, str) else ""
-    marker = "【参考背景"
-    if marker in raw:
-        idx = raw.index(marker)
-        task, note = raw[:idx].strip(), raw[idx:].strip()
-    else:
-        task, note = raw, ""
-    if not plain or state.name == "默认":
-        return _with_rules(task, note)
-    prompt = None if prompts is None else prompts.get(state.name)
-    if isinstance(prompt, str):
-        prompt = clip_examples(fill_card_names(prompt, state.name))
+    """有人格时，角色卡系统提示在最前，人设在后。system 是这次的说话规矩和参考背景。
+
+    人格名只是给人选的标签，不写给模型，否则选了「通用」它会以为自己叫通用。
+    人设和规矩每轮不变，放在会变的背景前面，服务商的前缀缓存才能命中。"""
+    text = system.strip() if isinstance(system, str) else ""
+    prompt = prompts.get(state.name) if plain and state.name != "默认" and prompts is not None else None
     if not isinstance(prompt, str):
-        return _with_rules(task, note)
-    parts = []
+        return text
+    prompt = clip_examples(fill_card_names(prompt, state.name))
     card = card_system.strip() if isinstance(card_system, str) else ""
-    if card:
-        parts.append(card)
-    parts.extend((compose_character(state.name, prompt),
-                  f"你是{state.name}。上面决定你知道什么、会怎么想，不是一段要照抄的旁白。",
-                  task or "直接回应最后一条用户发言。",
-                  _REPLY_RULES))
-    if note:
-        parts.append(note)
-    return "\n\n".join(parts)
-
-
-def personality_text(text, name):
-    """正文按模型原文发送。"""
-    return text
+    note = "对话示例只学口气，里面的句子和事不要照搬。" if _EXAMPLE in prompt else ""
+    return "\n\n".join(part for part in (card, prompt.strip(), note, text) if part)
 
 
 def _accepts(func, name):
@@ -145,7 +122,7 @@ class PersonalityLLM:
         return result
 
     def chat(self, system, user, tools=()):
-        """纯文本回复。选中人格时不再叠全局提示词。"""
+        """纯文本回复。选中人格时把人设放在最前面。"""
         if not self.current():
             raise PersonalityExpired("人格已切换")
         if isinstance(system, str) and system:

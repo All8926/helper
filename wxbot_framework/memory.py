@@ -50,7 +50,7 @@ people 按出场顺序列出说话人。messages 里的 person 是 people 的下
 消息没有 date 时，日期就是 round_dates 里唯一的那一天。有 date 时用该条自己的日期。
 related 里的正文可能是预览。要看全文再调用 memory_search，它只读。
 记忆分两层：
-- core（核心印象）：以后每次聊天都可能带上。只放稳定事实，例如称呼、身份、长期偏好、重要约定。subject 填这条事实属于谁：用该条消息 person 对应的 people.sender_id；大家共享的事实把 subject 留空。不要填显示名，也不要填 person 下标。
+- core（核心印象）：以后每次聊天都可能带上。只放稳定事实，例如称呼、身份、长期偏好、重要约定，以及这个人一贯怎么跟机器人说话（爱互怼、喜欢被哄、只问正事，同一个人只留一条）。subject 填这条事实属于谁：用该条消息 person 对应的 people.sender_id；大家共享的事实把 subject 留空。不要填显示名，也不要填 person 下标。
 - archive（往事日记）：带日期的具体事件。标题必须以事件当天的「YYYY-MM-DD 」开头，再跟一句主题。正文记下人名、地点、约定和发生了什么。
 规则：
 - round_dates 是本批消息的本地日期。新增日记的日期必须落在这些日期里。
@@ -704,7 +704,7 @@ class MemoryStore:
 
     def load_messages(self, room):
         from .summary import CONTROL
-        from .text import own_group_command
+        from .text import group_command
         with self.members._lock:
             rows = self._db().execute(
                 """SELECT id, sender_id, text, received_at, bot_generated, kind FROM messages
@@ -718,7 +718,7 @@ class MemoryStore:
                 if image and not text:
                     text = "[图片]"
                 command = (not image and (not text or "WXBOT_AT_CHAT_PROBE" in text
-                           or own_group_command(text) or text.split(maxsplit=1)[0] in CONTROL))
+                           or group_command(text) or text.split(maxsplit=1)[0] in CONTROL))
                 if command:
                     continue
                 try:
@@ -867,7 +867,7 @@ def _labels(members, room, items):
         if not subject or subject in labels:
             continue
         if str(room).endswith("@chatroom"):
-            labels[subject] = members.display_name(subject, room) or "群友"
+            labels[subject] = members.display_name(subject, room) or members._other_label(room, subject)
         else:
             labels[subject] = members.private_display_name(subject) or "对方"
     return labels

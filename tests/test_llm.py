@@ -391,13 +391,14 @@ class LLMTests(unittest.TestCase):
         def broken(args):
             raise LLMError("搜索服务挂了")
         tool = Tool("broken", "坏的", {"type": "object", "properties": {}}, broken)
-        bodies = [self._raw(self._calling("broken", "{}")), self._raw(self._calling("missing", "{}", "call_2")),
-                  self._raw(self._calling("broken", "not json", "call_3")), self.response("算了")]
-        with patch("wxbot_framework.llm.urlopen", side_effect=bodies) as call:
-            self.assertEqual(self.client.chat("规则", "问题", [tool]), "算了")
-        messages = json.loads(call.call_args_list[-1].args[0].data)["messages"]
-        results = [item["content"] for item in messages if item["role"] == "tool"]
-        self.assertEqual(results, ["工具出错：搜索服务挂了", "没有这个工具", "工具参数应为 JSON 对象"])
+        for name, arguments, expected in (("broken", "{}", "工具出错：搜索服务挂了"), ("missing", "{}", "没有这个工具"),
+                                          ("broken", "not json", "工具参数应为 JSON 对象")):
+            with self.subTest(expected=expected):
+                bodies = [self._raw(self._calling(name, arguments)), self.response("算了")]
+                with patch("wxbot_framework.llm.urlopen", side_effect=bodies) as call:
+                    self.assertEqual(self.client.chat("规则", "问题", [tool]), "算了")
+                messages = json.loads(call.call_args_list[-1].args[0].data)["messages"]
+                self.assertEqual([item["content"] for item in messages if item["role"] == "tool"], [expected])
 
     def test_closed_member_directory_is_a_normal_tool_result(self):
         def closed(args):
@@ -417,8 +418,22 @@ class LLMTests(unittest.TestCase):
         with patch("wxbot_framework.llm.urlopen", side_effect=bodies + [self.response("收尾")]) as call:
             self.assertEqual(self.client.chat("规则", "问题", [tool]), "收尾")
         self.assertEqual(call.call_count, MAX_TOOL_ROUNDS + 1)
-        self.assertEqual(json.loads(call.call_args_list[-1].args[0].data)["tool_choice"], "none")
-        self.assertNotIn("tool_choice", json.loads(call.call_args_list[-2].args[0].data))
+        last = json.loads(call.call_args_list[-1].args[0].data)
+        self.assertNotIn("tools", last)
+        self.assertEqual([item["role"] for item in last["messages"]], ["system", "user"])
+        self.assertTrue(last["messages"][-1]["content"].startswith("问题"))
+        self.assertEqual(last["messages"][-1]["content"].count("x"), MAX_TOOL_ROUNDS)
+        self.assertIn("tools", json.loads(call.call_args_list[-2].args[0].data))
+
+    def test_a_model_that_never_stops_calling_tools_is_cut_off(self):
+        """豆包实测会无视 tool_choice，一次回复连着请求了 64 次。"""
+        ran = []
+        tool = Tool("echo", "回声", {"type": "object", "properties": {}}, lambda args: ran.append(1) or "x")
+        with patch("wxbot_framework.llm.urlopen", side_effect=lambda *_args, **_kwargs: self._raw(
+                self._calling("echo", "{}", "call_1"))) as call, self.assertRaises(LLMError):
+            self.client.chat("规则", "问题", [tool])
+        self.assertLessEqual(call.call_count, MAX_TOOL_ROUNDS + 2)
+        self.assertEqual(len(ran), MAX_TOOL_ROUNDS)
 
     def test_model_without_tool_support_retries_without_tools(self):
         tool = Tool("echo", "回声", {"type": "object", "properties": {}}, lambda args: "x")

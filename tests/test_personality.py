@@ -12,7 +12,8 @@ from fake_llm import FakeLLM
 from plugins.mention_chat import Plugin as ChatPlugin
 from plugins.personality import Plugin as PersonalityPlugin
 from plugins.idiom_chain import Plugin as IdiomPlugin
-from wxbot_framework.dialogue import Dialogue
+from wxbot_framework.dialogue import FAILED_LINES, Dialogue
+from wxbot_framework.group_talk import GROUP_RULES
 from wxbot_framework.members import MemberError, SnapshotExpired
 from wxbot_framework.mentions import parse_at_members, strip_at_labels
 from wxbot_framework.personality import PersonalityExpired, PersonalityState, prepare_switch, game_reply
@@ -103,7 +104,6 @@ class PersonalityTests(unittest.TestCase):
         provider = Mock(return_value="回答")
         self.ctx._llm = Mock(chat=provider)
         self.ctx.llm_for(self.message("问题")).chat("只回眼前这个人", "输入")
-        self.assertNotIn("你就是嘴臭", provider.call_args.args[0])
         self.assertNotIn("说话短", provider.call_args.args[0])
         self.assertIn("只回眼前这个人", provider.call_args.args[0])
         self.store.apply_personalities([
@@ -111,7 +111,7 @@ class PersonalityTests(unittest.TestCase):
             {"name": "夸夸", "prompt": "夸。", "previous": "夸夸"},
         ])
         self.ctx.llm_for(self.message("问题")).chat("只回眼前这个人", "输入")
-        self.assertTrue(provider.call_args.args[0].startswith("你就是嘴臭"))
+        self.assertTrue(provider.call_args.args[0].startswith("说话短"))
 
     def test_closed_library_voice_is_not_applied_when_switching_personality(self):
         self.store.apply_voice_library([{"name": "瑶音", "voice_id": "a" * 32, "enabled": False}])
@@ -317,7 +317,6 @@ class PersonalityTests(unittest.TestCase):
             self.plugin.on_message(self.message(command), self.ctx)
             system = provider.call_args.args[0]
             self.assertTrue(system.startswith("你负责总结"))
-            self.assertNotIn("你就是嘴臭", system)
             self.assertNotIn("说话短", system)
 
     def test_personality_change_during_model_request_discards_summary(self):
@@ -389,15 +388,17 @@ class PersonalityTests(unittest.TestCase):
         msg = self.chat("我今天又摸鱼了")
         plugin.on_message(msg, self.ctx)
         system, user = dialogue_args(provider)
-        self.assertTrue(system.startswith("你就是嘴臭"))
-        self.assertIn("说话短", system)
+        self.assertTrue(system.startswith("说话短"))
+        self.assertNotIn("嘴臭", system)
         self.assertIn("只回眼前这个人", system)
-        self.assertIn("没看见", system)
+        self.assertIn(GROUP_RULES, system)
         self.assertNotIn("不要写括号", system)
         self.assertNotIn("请用短句", system)
-        self.assertEqual([line.split("：", 1)[1] for line in user[0]["content"].splitlines()],
-                         ["我今天第0次摸鱼", "我今天第1次摸鱼", "我今天第2次摸鱼"])
-        self.assertIn("：我今天又摸鱼了\n\n【发送格式】", user[-1]["content"])
+        self.assertEqual([item["role"] for item in user], ["user"])
+        chat, _, task = user[0]["content"].partition("\n\n【现在是")
+        self.assertEqual([line.split("：", 1)[1] for line in chat.splitlines()],
+                         ["我今天第0次摸鱼", "我今天第1次摸鱼", "我今天第2次摸鱼", "@你 我今天又摸鱼了"])
+        self.assertIn("轮到你说", task)
         self.assertNotIn(CAT, json.dumps(user, ensure_ascii=False))
         self.assertEqual(self.backend.sent[-1][2], msg.data["native_message_id"])
         self.assertFalse(self.backend.sent[-1][1].startswith("@"))
@@ -411,10 +412,10 @@ class PersonalityTests(unittest.TestCase):
         sent = self.backend.sent[-1]
         body = sent[1]
         self.assertEqual(sent[2], 100)
-        self.assertEqual(body, "text\n**三行代码就敢吹，先把手上的任务搞定再说。**")
+        self.assertEqual(body, "三行代码就敢吹，先把手上的任务搞定再说。")
         system, turns = dialogue_args(provider)
         self.assertIn("今天写了三行代码", turns[0]["content"])
-        self.assertIn("直接回应最后一条用户发言", system)
+        self.assertIn(GROUP_RULES, system)
 
     def test_summary_keeps_its_title_when_a_character_is_selected(self):
         self.store.record(self.message("今天写了三行代码，剩下的明天做"))
@@ -497,7 +498,7 @@ class PersonalityTests(unittest.TestCase):
         self.store.record(self.message("历史", sequence=1))
         plugin = self.setup_chat(Mock(return_value=""))
         plugin.on_message(self.chat(), self.ctx)
-        self.assertIn("暂时无法回复", self.backend.sent[-1][1])
+        self.assertIn(self.backend.sent[-1][1], FAILED_LINES)
         self.assertEqual(len(self.store.conversation_snapshot(self.chat(sequence=101)).messages), 2)
 
     def test_reply_over_configured_limit_is_truncated(self):

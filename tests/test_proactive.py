@@ -14,7 +14,7 @@ from fake_llm import FakeLLM
 from plugins.mention_chat import Plugin
 from wxbot_framework import proactive as pro
 from wxbot_framework.chat_tools import chat_tools
-from wxbot_framework.dialogue import SING_CRITERIA, checked_reply, sing_state, singable
+from wxbot_framework.dialogue import FAILED_LINES, SING_CRITERIA, checked_reply, sing_state, singable
 from wxbot_framework.llm import LLMError
 from wxbot_framework.room_behavior import BehaviorError, normalize_global_prompt, normalize_reply_limit, normalize_room_setting
 from wxbot_framework.sdk import Message
@@ -72,11 +72,11 @@ class FilterTests(unittest.TestCase):
         self.assertEqual(listener.take(ROOM, minutes=0, limit=3, last_id=1, quiet=True, now=6), "hot")
         self.assertIsNone(listener.take(ROOM, minutes=0, limit=3, last_id=1, quiet=True, now=10))
         listener.heard(ROOM, now=20)
-        listener.addressed(ROOM)
+        listener.answer_started(ROOM)
+        listener.answer_done(ROOM, 2)
         self.assertIsNone(listener.take(ROOM, minutes=0, limit=3, last_id=2, quiet=True, now=30))
-        listener.bot_spoke(ROOM, beat=True, now=40)
-        listener.bot_spoke(ROOM, beat=True, now=41)
-        listener.bot_spoke(ROOM, beat=True, now=42)
+        for moment in (40, 41, 42):
+            listener.bot_spoke(ROOM, now=moment)
         listener.heard(ROOM, now=50)
         self.assertIsNone(listener.take(ROOM, minutes=0, limit=3, last_id=3, quiet=True, now=56))
 
@@ -101,15 +101,18 @@ class FilterTests(unittest.TestCase):
         self.assertIsNone(take(121, last_id=None))
         self.assertIsNone(take(121, last_id=2, minutes=0))
         self.assertEqual(take(121, last_id=2), "beat")
-        listener.bot_spoke(ROOM, beat=True, now=121)
-        listener.bot_spoke(ROOM, now=200)
+        listener.bot_spoke(ROOM, now=121)
         self.assertIsNone(take(300, last_id=3))
         self.assertEqual(take(300, last_id=3, limit=2), "beat")
         self.assertEqual(take(121 + pro.HOUR, last_id=4), "beat")
 
-    def test_reply_cleanup(self):
-        self.assertEqual(pro.clean_reply("  试试\n先重启 "), "试试 先重启")
-        self.assertEqual(pro.clean_reply(None), "")
+    def test_follow_up_ignores_the_hourly_limit(self):
+        listener = pro.RoomListener()
+        listener.bot_spoke(ROOM, now=0)
+        for direct, expected in ((False, None), (True, "hot")):
+            listener.heard(ROOM, now=10)
+            self.assertEqual(listener.take(ROOM, minutes=0, limit=1, last_id=1 + direct, quiet=True, direct=direct, now=20),
+                             expected)
 
 
 class PluginTests(unittest.TestCase):
@@ -136,7 +139,7 @@ class PluginTests(unittest.TestCase):
         self.named, self.spoken = [], []
 
         def chat(system, user, tools=(), **_kwargs):
-            if "未点名" in system:
+            if "没人点名叫你" in str(user[-1]["content"]):
                 self.spoken.append((system, user, [tool.name for tool in tools]))
                 return self.unnamed
             self.named.append((system, user))
@@ -246,9 +249,9 @@ class PluginTests(unittest.TestCase):
         self.assertEqual(self.backend.sent[-1], (ROOM, "要不吃烧烤"))
         system, turns, tools = self.spoken[0]
         self.assertNotIn("禁止聊政治", system)
-        self.assertEqual([item["role"] for item in turns], ["user", "assistant", "user"])
-        self.assertEqual([item["content"].split("【发送格式】", 1)[0].strip()[-5:] for item in turns],
-                         ["今晚吃什么", "这是回答。", "那明天吃啥"])
+        self.assertEqual([item["role"] for item in turns], ["user"])
+        self.assertEqual([line.split("：", 1)[1] for line in turns[0]["content"].split("\n\n【", 1)[0].splitlines()],
+                         ["@你 今晚吃什么", "这是回答。", "那明天吃啥"])
         self.assertIn("喜欢火锅", system)
         self.assertIn("search_history", tools)
         self.assertNotIn("view_image", tools)
@@ -328,7 +331,7 @@ class PluginTests(unittest.TestCase):
         self.assertEqual(self.spoken, [])
         self.plugin._watch_once(now=1121)
         self.assertEqual(self.backend.sent, [(ROOM, "我推荐香山")])
-        self.assertIn("：好啊去哪座山\n\n【发送格式】", self.spoken[0][1][-1]["content"])
+        self.assertIn("：好啊去哪座山\n\n【现在是", self.spoken[0][1][-1]["content"])
         line("香山人多吗", 3)
         self.plugin._watch_once(now=1300)
         self.assertEqual(len(self.spoken), 1)
@@ -388,7 +391,7 @@ class PluginTests(unittest.TestCase):
         found = tools["search_history"].run({"keyword": "爬山", "days": 3})
         self.assertEqual([line.split("：", 1)[1] for line in found.splitlines()], ["周末去爬山", "100%_爬山"])
         self.assertEqual(tools["search_history"].run({"keyword": "%_"}).split("：", 1)[1], "100%_爬山")
-        self.assertEqual(tools["search_history"].run({"keyword": "火车"}), "没有找到相关聊天")
+        self.assertEqual(tools["search_history"].run({"keyword": "火车"}), "更早的记录里没有，按眼前的聊天直接回")
 
     def test_quoting_a_bot_line_gets_a_reply(self):
         self.start(unnamed=False)
@@ -424,7 +427,7 @@ class PluginTests(unittest.TestCase):
         self.start(unnamed=False)
         self.ctx._llm.chat.side_effect = LLMError("大模型接口 HTTP 401；请核对密钥、余额和模型配置", status=401)
         self.at("在吗", 1)
-        self.assertIn("暂时无法回复", self.backend.sent[-1][1])
+        self.assertIn(self.backend.sent[-1][1], FAILED_LINES)
 
     def _png(self, name, color):
         path = self.root / name
