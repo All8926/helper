@@ -422,7 +422,7 @@ class PersonalityTests(unittest.TestCase):
     def test_short_mouth_dialogue_is_plain_and_keeps_real_at_and_context(self):
         self.store.set_personality(ROOM, "嘴臭")
         self.store.record(self.message("今天写了三行代码", sequence=1))
-        provider = Mock(return_value="```text\n**三行代码就敢吹，先把手上的任务搞定再说。**\n```")
+        provider = Mock(return_value="三行代码就敢吹，先把手上的任务搞定再说。")
         plugin = self.setup_chat(provider)
         plugin.on_message(self.chat("我已经很强了"), self.ctx)
         sent = self.backend.sent[-1]

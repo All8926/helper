@@ -162,9 +162,9 @@ class PrivatePluginTests(PrivateFixture, unittest.TestCase):
         self.ctx.members = self.store
         self.ctx.logger = logging.getLogger("private-test")
         self.ctx.llm = self.llm
-        self.ctx.llm_for = lambda message, personality=None, plain=False: PersonalityLLM(
+        self.ctx.llm_for = lambda message, personality=None: PersonalityLLM(
             self.llm, personality, current=lambda: self.store.personality_is_current(personality),
-            prompts=None if plain else self.store.prompts(), thinking=True)
+            prompts=self.store.prompts(), thinking=True)
         self.ctx.reply = Mock(return_value=True)
         self.ctx.response_guard = self.guard
         self.plugin = Plugin()
@@ -206,13 +206,6 @@ class PrivatePluginTests(PrivateFixture, unittest.TestCase):
         self.plugin.on_message(heard, self.ctx)
         self.assertIs(self.ctx.reply.call_args.args[0], heard)
         self.assertIn(self.ctx.reply.call_args.args[1], FAILED_LINES)
-
-    def test_a_crisis_is_answered_with_the_hotline_even_when_the_model_fails(self):
-        self.llm.chat.side_effect = LLMError("失败")
-        heard = self.message("我不想活了", sequence=9)
-        self.store.record(heard)
-        self.plugin.on_message(heard, self.ctx)
-        self.assertIn("12356", self.ctx.reply.call_args.args[1])
 
     def test_disabled_history_refuses_to_load(self):
         self.path.write_text(json.dumps({

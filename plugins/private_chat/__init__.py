@@ -3,7 +3,6 @@ import random
 import threading
 import time
 
-from wxbot_framework.care import asleep_line, said_before, start_care
 from wxbot_framework.chat_tools import oldest_id, private_chat_tools
 from wxbot_framework.decision import Decider
 from wxbot_framework.dialogue import (FAILED_LINES, SING_CRITERIA, SING_QUESTION, VOICE_CRITERIA, VOICE_QUESTION,
@@ -108,12 +107,11 @@ class Plugin:
             personality = self.members.private_personality(message.chat_id)
             snapshot = self.members.conversation_snapshot(message)
             guard = lambda: ctx.response_guard(snapshot, personality)
-            line = asleep_line(snapshot.current, SLEEP_REPLY)
-            if not ctx.reply(message, line, delivery_guard=guard):
+            if not ctx.reply(message, SLEEP_REPLY, delivery_guard=guard):
                 ctx.logger.warning("上限提示没有发出 | 私聊=%s", message.chat_id)
                 return
             try:
-                self.members.record_bot_reply(message, line)
+                self.members.record_bot_reply(message, SLEEP_REPLY)
             except Exception:
                 ctx.logger.warning("上限提示已发出，但没有写入流水")
             ctx.logger.info("今日对话已达上限 | 私聊=%s", message.chat_id)
@@ -127,28 +125,12 @@ class Plugin:
         texts = [row.get("text") or "" for row in snapshot.messages if row.get("text")]
         if snapshot.current:
             texts.append(snapshot.current)
-        common = {"limit": self.members.reply_limit, "quote": quote_hint(message),
-                  "quoted_image": self._quoted_path(message)}
-        serious = Dialogue(ctx.llm_for(message, personality=personality, plain=True))
-        judging = start_care(
-            ctx.llm, snapshot.current, said_before(snapshot.messages, message.sender_id, self.members.account),
-            lambda system: serious.reply(snapshot, care=system, **common))
-        reply = failed = None
-        try:
-            reply = Dialogue(ctx.llm_for(message, personality=personality)).reply(
-                snapshot, background=background_text(
-                    self.members, message.chat_id, [message.sender_id], "\n".join(texts)[-QUERY_CHARS:],
-                    getattr(self.memory, "config_path", None)), tools=tools, system=self.members.global_prompt,
-                examples=related_examples(self.members.personalities, personality.name, snapshot.current), **common)
-        except LLMError as error:
-            failed = error
-        care, careful_reply = judging.result()
-        if care:
-            # 带人格写的那句作废。
-            reply = careful_reply
-            ctx.logger.info("认真回复 | 私聊=%s | 类别=%s", message.chat_id, care)
-        elif failed is not None:
-            raise failed
+        reply = Dialogue(ctx.llm_for(message, personality=personality)).reply(
+            snapshot, background=background_text(
+                self.members, message.chat_id, [message.sender_id], "\n".join(texts)[-QUERY_CHARS:],
+                getattr(self.memory, "config_path", None)), tools=tools, system=self.members.global_prompt,
+            limit=self.members.reply_limit, quote=quote_hint(message), quoted_image=self._quoted_path(message),
+            examples=related_examples(self.members.personalities, personality.name, snapshot.current))
         ctx.logger.info("对话正文 | 私聊=%s | %s", message.chat_id, reply)
         self._send(message, ctx, snapshot, reply, delivery_guard)
         try:

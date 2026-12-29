@@ -579,14 +579,9 @@ class PluginTests(unittest.TestCase):
         self.assertIn(vision_data_url(red), self.looked)
 
 
-class ReplyCleanupTests(unittest.TestCase):
-    def test_final_json_keeps_only_the_sentence_and_protocol_notes_are_dropped(self):
-        wrapped = '{"action":"final","text":"哈哈，原来你才是那个一次性耗材。"}'
-        self.assertEqual(checked_reply(wrapped, 600), "哈哈，原来你才是那个一次性耗材。")
-        fenced = '```json\n{"action":"final","reply":"就这？"}\n```'
-        self.assertEqual(checked_reply(fenced, 600), "就这？")
-        note = "(此时没有current为true的用户消息，不需要回应，输出空)"
+class ReplyLimitTests(unittest.TestCase):
+    def test_reply_is_sent_as_written_up_to_the_limit(self):
         with self.assertRaises(LLMError):
-            checked_reply(note, 600)
+            checked_reply("  ", 600)
         self.assertEqual(checked_reply("今晚吃火锅", 600), "今晚吃火锅")
         self.assertEqual(checked_reply("字" * 20, 10), "字" * 10)

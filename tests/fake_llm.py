@@ -9,8 +9,6 @@ class FakeLLM:
     def __init__(self, chat=None, complete_json=None, *, decision=None, web_search=None):
         self.chat = Mock(side_effect=chat or (lambda system, user, tools=(), **_kwargs: "这是回答。"))
         self.complete_json = Mock(side_effect=complete_json or (lambda system, user, **_kwargs: {}))
-        # 空答案表示没判断出来，插件会改用词表。
-        self.one_word = Mock(return_value="")
         self.web_search = normalize_web_search(web_search)
         self.vision = normalize_vision(None)
         self.decision = normalize_decision(decision)

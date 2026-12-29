@@ -5,8 +5,7 @@ from datetime import timedelta
 
 import test_chat_summary as daily
 import test_proactive as proactive
-from wxbot_framework.dialogue import nudges
-from wxbot_framework.group_talk import bubbles, echoed, scored_reply, split_manner, spoken
+from wxbot_framework.group_talk import bubbles, echoed, scored_reply, split_manner
 from wxbot_framework.sdk import Message
 
 ROOM, CAT, ROBOT, OTHER = daily.ROOM, daily.CAT, daily.ROBOT, daily.OTHER
@@ -80,7 +79,7 @@ class ThreadTests(unittest.TestCase):
 
     def test_an_echo_is_asked_again_and_never_sent(self):
         self.start(unnamed=False)
-        replies = iter(("测试成员：你就会复读吧", "复读也挑人"))
+        replies = iter(("你就会复读吧", "复读也挑人"))
         self.ctx._llm.chat.side_effect = lambda *_args, **_options: next(replies)
         self.at("你就会复读吧", 1)
         self.assertEqual([item[1] for item in self.backend.sent], ["复读也挑人"])
@@ -136,18 +135,6 @@ class ThreadTests(unittest.TestCase):
         self.assertIn("小机", turns[-1]["content"])
         self.assertFalse(self.plugin._talking_to_bot(ROOM, [{"sender_id": CAT, "text": "通用汽车涨了", "age_seconds": 9}]))
 
-    def test_care_rules_hold_without_any_personality(self):
-        self.start(unnamed=False)
-        self.at("在吗", 1)
-        self.assertIn("12356", self.named[-1][0])
-
-    def test_filler_never_reaches_the_model(self):
-        self.start()
-        for sequence, text in enumerate(("哈哈哈", "收到", "[捂脸]"), start=1):
-            self.say(text, sequence)
-            self.plugin._watch_once(now=self.later(60 * sequence))
-        self.assertEqual(self.spoken, [])
-
 
 class WordingTests(unittest.TestCase):
     def test_how_someone_talks_to_the_bot_moves_next_to_their_line(self):
@@ -158,33 +145,11 @@ class WordingTests(unittest.TestCase):
         self.assertEqual(split_manner("", "大飞"), ("", ""))
         self.assertNotIn("核心印象", split_manner(f"{head}- 大飞：档案：跟机器人爱互损", "大飞")[0])
 
-    def test_reminders_only_come_with_the_matching_question(self):
-        for text, word in (("你几点起的", "没有身体"), ("发你帮我转一下行不", "别答应"), ("北京明天冷不冷啊", "别报数字"),
-                           ("你上次不是答应请我喝奶茶吗", "别认"), ("大飞说谁疯了", "先给答案")):
-            with self.subTest(text=text):
-                self.assertIn(word, nudges(text))
-        for text in ("我把咖啡洒键盘上了", "你觉得晚上吃啥好", "你说周末去哪玩", "升职啦", "Excel怎么合并两列"):
-            with self.subTest(text=text):
-                self.assertEqual(nudges(text), "")
-
     def test_score_is_split_from_the_line(self):
         for text, expected in (("2\n堵车呗", (2, "堵车呗")), ("0", (0, "")), ("3", (0, "")), ("堵车呗", (3, "堵车呗")),
                                ("3个人够了", (3, "3个人够了")), ("", (3, ""))):
             with self.subTest(text=text):
                 self.assertEqual(scored_reply(text), expected)
-
-    def test_copied_transcript_labels_are_removed(self):
-        self.assertEqual(spoken("[14:33] 小机：在呢", ("小机",)), "在呢")
-        self.assertEqual(spoken("你 → 晚晚：在呢"), "在呢")
-        self.assertEqual(spoken("你：在\n你：说"), "在\n说")
-        self.assertEqual(spoken("时间：八点"), "时间：八点")
-        self.assertEqual(spoken("（引用阿杰「新剪的头发（短）」）挺精神"), "挺精神")
-        self.assertEqual(spoken("看着不错\n[图片]"), "看着不错")
-        self.assertEqual(spoken("[图片]"), "")
-        self.assertEqual(spoken("@你 @晚晚 在呢", ("晚晚",)), "在呢")
-        self.assertEqual(spoken("# 什么意外啊"), "什么意外啊")
-        self.assertEqual(spoken("（按规则收起玩笑。）\n先稳住"), "先稳住")
-        self.assertEqual(spoken("[捂脸]"), "[捂脸]")
 
     def test_repeating_someone_word_for_word_is_an_echo(self):
         rows = [{"text": "@机器人\u2005破机器人就会复读，菜得抠脚", "speaker": "大飞"}, {"text": "哈哈", "speaker": "晚晚"}]

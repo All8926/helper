@@ -4,8 +4,8 @@ from __future__ import annotations
 import re
 from datetime import datetime
 
-from .dialogue import (CARE_RULES, IMAGE_MARK, IMAGE_MISSING, checked_reply, context_note, image_ids, is_bot_row, merge_system,
-                       nudges, picture_part, sees_images, transcript_text, usable_image_path, working_messages)
+from .dialogue import (AI_NOTE, IMAGE_MARK, IMAGE_MISSING, context_note, image_ids, is_bot_row, merge_system,
+                       picture_part, sees_images, transcript_text, usable_image_path, working_messages)
 from .members import BEIJING
 from .mentions import readable_at, strip_at_labels
 
@@ -17,7 +17,7 @@ _WEEKDAYS = "一二三四五六日"
 
 GROUP_RULES = """【群里怎么说话】
 下面给你的是微信群聊天记录，一行一条。「你」是你自己说过的话，「你 → 甲」是你在回甲。「@你」是在叫你，「@乙」是在跟乙说话，不是说你。（引用丙「…」）是在接丙的那句。谁说的、冲谁说的，照记录来，别安错人。
-你就是群里的一个人，拿手机随手打字：
+你是群里的 AI 群友，没有身体，也看不到实时数据，说话像真人随手打字：
 - 只接轮到你的那一句。别人问的、你已经答过的，都不再提。
 - 短。闲聊几个字到二十来个字，对方真要办法才写长。
 - 抓住这句话里具体的那个点来接，有自己的态度，能逗就逗。不复述，不总结，不讲道理，别老用反问收尾。
@@ -25,12 +25,11 @@ GROUP_RULES = """【群里怎么说话】
 - 想好再写，不在消息里改口重说。
 - 不知道就说不知道，不编经历和数据，也别说「刚查了」「我查一下」。
 - 多数时候发一条。想连着发就换行，一行一条，最多三条。
-- 附上的图直接聊画面。写成「[图片]」的是没给你看的图，别装看见。
-- 只输出要发出去的话，不带名字、时间、括号动作和旁白。
-""" + CARE_RULES
+- 附上的图直接聊画面。没附上的图你没看见，别装看见。
+- 只输出要发出去的话，不带名字、时间、括号动作和旁白。"""
 
 SCORE_RULE = """没人点名叫你。先看最后这句，给自己想不想接打个分：
-0 是哈哈、收到、表情，或者别人两个人之间的事。
+0 是哈哈、收到、表情、接龙，或者别人两个人之间的事。
 1 是他们自己聊得下去，你插进去多余。
 2 是有问句没人答、有槽点、有笑话空着，在场的人会顺嘴接一句。
 3 是在问你、叫你、接着跟你聊、反驳你。
@@ -139,11 +138,11 @@ def _unanswered(rows, sender, bot_id):
     return False
 
 
-def answer_turns(snapshot, *, client, bot_id="", names=(), quoted_image=None, now=None, manner="", plain=False):
+def answer_turns(snapshot, *, client, bot_id="", names=(), quoted_image=None, now=None, manner=""):
     """有人点名时发给模型的内容。最后一行就是要接的那句。
 
     quoted_image 为 None 表示没引用图片，为空字符串表示引用了但原图不在本机。
-    manner 是这个人平时怎么跟机器人说话。plain 为真时只写记录，不带相处方式和提醒。"""
+    manner 是这个人平时怎么跟机器人说话。"""
     vision = sees_images(client)
     rows = working_messages(snapshot.messages)
     quoted = usable_image_path({"image_path": quoted_image}) if quoted_image else ""
@@ -161,11 +160,9 @@ def answer_turns(snapshot, *, client, bot_id="", names=(), quoted_image=None, no
     task = f"轮到你说。{name}在跟你说话，接最后这句。"
     if _unanswered(rows, current.get("sender_id"), bot_id):
         task += f"{name}前面叫你的那句也还没回，合在一起回。"
-    if not plain:
-        if manner:
-            task += f"你记得的{name}：{manner}。照你们平时的样子跟他说。"
-        task += nudges(current.get("text"))
-    parts.append(f"\n【{_clock(now or datetime.now(BEIJING))}{_called(names)}{task}只发要说的话。】")
+    if manner:
+        task += f"你记得的{name}：{manner}。照你们平时的样子跟他说。"
+    parts.append(f"\n【{_clock(now or datetime.now(BEIJING))}{_called(names)}{task}{AI_NOTE}只发要说的话。】")
     return [{"role": "user", "content": _content(parts)}]
 
 
@@ -192,15 +189,6 @@ def scored_reply(text):
     return (int(found[1]) if line else 0), line
 
 
-def spoken(text, names=()):
-    """去掉模型照着记录抄出来的时间、名字、引用和图片占位。names 是机器人和记录里各人的称呼。"""
-    labels = "|".join(re.escape(name) for name in ("你", *names) if name)
-    prefix = re.compile(rf"^(?:\[\d{{1,2}}:\d{{2}}\]\s*)?(?:(?:{labels})(?:\s*→\s*[^：:\n]{{1,64}})?(?:（引用[^\n]*?」）)?[：:]\s*)?(?:（引用[^\n]*?」）[：:]?\s*)?(?:@(?:{labels})\s+)*(?:#+\s+)?")
-    lines = (prefix.sub("", line.strip(), count=1) for line in str(text or "").splitlines())
-    return "\n".join(line for line in lines if line and line not in (IMAGE_MARK, IMAGE_MISSING)
-                     and not re.fullmatch(r"[（(][^）)]*[）)]", line))
-
-
 def _bare(text):
     return "".join(ch for ch in strip_at_labels(str(text or "")) if ch.isalnum())
 
@@ -209,16 +197,6 @@ def echoed(text, rows, bot_id=""):
     """有一行和别人说过的某句一字不差，是模型在复读。「在」「哈哈」这种短句不算。"""
     said = {_bare(row.get("text")) for row in rows if not is_bot_row(row, bot_id)}
     return any(len(line) >= 4 and line in said for line in map(_bare, str(text or "").splitlines()))
-
-
-def finished(text, limit, names=()):
-    """模型写的话变成能发的正文。没剩下可发的内容时抛 LLMError。"""
-    return checked_reply(spoken(checked_reply(text, limit), names), limit)
-
-
-def stage_direction(text):
-    """整句都在括号里，是模型在解释自己为什么不说话。"""
-    return bool(re.fullmatch(r"\s*[（(\[【][^）)\]】]*[）)\]】]\s*", str(text or "")))
 
 
 def bubbles(text):

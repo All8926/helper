@@ -4,7 +4,6 @@
 两种时机说出去的话，都算进本群每小时上限。点名回复，以及刚聊过的人接着跟机器人说的那句，不算。"""
 from __future__ import annotations
 
-import re
 import threading
 import time
 
@@ -26,12 +25,6 @@ SPEAK_LEVELS = (
     "我自然会接。我已经在这段对话里，或者有个问句、槽点、笑话还空着，接一句就像在场的人。",
     "我不回反而不自然。这句叫了我的名字，或者是在回复、追问、反驳我刚说的话。",
 )
-
-
-_FILLER = re.compile(
-    r"(?:[嗯哦噢啊呃额哈嘿呵嘻喔昂诶唉呜嘤]+|好+[的吧嘞呀滴]?|行+吧?|okk*|收到|是的?|对+[的啊]?|6+|1+|谢+了?|多谢|笑死(?:我了)?|牛+|赞|"
-    r"\[[^\[\]]{1,8}\]|[\W_]+)+", re.I)
-_FOUR = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]{4}")
 
 
 def is_bot(row, bot_id):
@@ -77,7 +70,7 @@ def _just_the_two(humans):
 
 
 def worth_asking(rows, bot_id):
-    """不用问模型就知道不该接的，在这里挡掉：应声、斗图、两个人的私聊、正在接龙。"""
+    """不用问模型就知道不该接的，在这里挡掉：跟别人说的话、两个人的私聊。"""
     humans = [row for row in rows if not is_bot(row, bot_id)]
     if not humans:
         return False
@@ -85,9 +78,7 @@ def worth_asking(rows, bot_id):
     if last.get("kind") == "image":
         return True
     text = " ".join((last.get("text") or "").split())
-    if not text or _FILLER.fullmatch(text) or _to_someone_else(last):
-        return False
-    if len(humans) > 1 and all(_FOUR.fullmatch(row.get("text") or "") for row in humans[-2:]):
+    if not text or _to_someone_else(last):
         return False
     return not _just_the_two(humans)
 

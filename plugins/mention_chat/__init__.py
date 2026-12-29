@@ -6,14 +6,13 @@ import threading
 import time
 
 from wxbot_framework import proactive as pro
-from wxbot_framework.care import CRISIS, asleep_line, care_kind, careful, said_before, start_care
 from wxbot_framework.chat_tools import chat_tools, oldest_id
 from wxbot_framework.decision import Decider
 from wxbot_framework.dialogue import (FAILED_LINES, SING_CRITERIA, SING_QUESTION,
-                                      VOICE_CONTEXT_LINES, VOICE_CRITERIA, VOICE_QUESTION,
+                                      VOICE_CONTEXT_LINES, VOICE_CRITERIA, VOICE_QUESTION, checked_reply,
                                       sing_state, singable, transcript_line, voice_state, working_messages)
-from wxbot_framework.group_talk import (IDLE_LINES, TOP_SCORE, answer_turns, echoed, finished, group_system, idle_turns, scored_reply,
-                                        split_manner, stage_direction)
+from wxbot_framework.group_talk import (IDLE_LINES, TOP_SCORE, answer_turns, echoed, group_system, idle_turns, scored_reply,
+                                        split_manner)
 from wxbot_framework.image_receiver import image_download_pending
 from wxbot_framework.llm import LLMError
 from wxbot_framework.members import SnapshotExpired
@@ -132,12 +131,11 @@ class Plugin:
             snapshot = self.members.conversation_snapshot(message)
             personality = ctx.personality(message)
             guard = lambda: ctx.response_guard(snapshot, personality)
-            line = asleep_line(snapshot.current, SLEEP_REPLY)
-            if not ctx.reply(message, line, delivery_guard=guard):
+            if not ctx.reply(message, SLEEP_REPLY, delivery_guard=guard):
                 ctx.logger.warning("上限提示没有发出 | 群=%s", message.chat_id)
                 return
             try:
-                self.members.record_bot_reply(message, line)
+                self.members.record_bot_reply(message, SLEEP_REPLY)
             except Exception:
                 ctx.logger.warning("上限提示已发出，但没有写入群流水")
             ctx.logger.info("今日对话已达上限 | 群=%s", message.chat_id)
@@ -178,34 +176,16 @@ class Plugin:
                            before_id=oldest_id(working_messages(snapshot.messages)) or snapshot.row["id"])
         names = self.members.bot_names(room)
         quoted = self._quoted_path(message) if self._quotes_picture(message) else None
-
-        def turns(**options):
-            return answer_turns(snapshot, client=ctx.llm, bot_id=self.members.account, names=names, quoted_image=quoted,
-                                **options)
-
         rows = [*snapshot.messages, {**snapshot.row, "speaker": snapshot.speaker_name}]
-        serious = ctx.llm_for(message, personality=personality, plain=True)
-        judging = start_care(
-            ctx.llm, snapshot.current, said_before(snapshot.messages, message.sender_id, self.members.account),
-            lambda system: self._write(serious, system, turns(plain=True), (), room, rows))
-        reply = failed = None
-        try:
-            background, manner = split_manner(
-                self._background(room, [message.sender_id], snapshot.messages, snapshot.current), snapshot.speaker_name, names)
-            system = self._system(personality, background, snapshot.current)
-            reply = self._write(ctx.llm_for(message, personality=personality), system, turns(manner=manner), tools, room, rows)
-        except LLMError as error:
-            failed = error
-        care, careful_reply = judging.result()
-        if care:
-            # 带人格写的那句作废。
-            reply = careful_reply
-            ctx.logger.info("认真回复 | 群=%s | 类别=%s", room, care)
-        elif failed is not None:
-            raise failed
+        background, manner = split_manner(
+            self._background(room, [message.sender_id], snapshot.messages, snapshot.current), snapshot.speaker_name, names)
+        system = self._system(personality, background, snapshot.current)
+        turns = answer_turns(snapshot, client=ctx.llm, bot_id=self.members.account, names=names, quoted_image=quoted,
+                             manner=manner)
+        reply = self._write(ctx.llm_for(message, personality=personality), system, turns, tools, room, rows)
         ctx.logger.info("对话正文 | 群=%s | %s", room, reply)
         model_seconds = time.perf_counter() - started
-        if not care and self._sung(message, ctx, reply, delivery_guard):
+        if self._sung(message, ctx, reply, delivery_guard):
             self._note_sent(message, ctx, snapshot, reply)
             return model_seconds, time.perf_counter() - started - model_seconds, "清唱"
         speak = self._voice(ctx, room, snapshot.current, reply, snapshot.messages)
@@ -214,11 +194,10 @@ class Plugin:
 
     def _write(self, llm, system, turns, tools, room, rows):
         """写一句点名回复。模型只照抄了聊天记录，或者没写出能发的话时，再问一次。"""
-        names = self._names(room, rows)
         for last_try in (False, True):
             raw = llm.chat(system, turns, tools)
             try:
-                reply = finished(raw, self.members.reply_limit, names)
+                reply = checked_reply(raw, self.members.reply_limit)
             except LLMError:
                 if last_try:
                     raise
@@ -226,10 +205,6 @@ class Plugin:
             if not echoed(reply, rows, self.members.account):
                 return reply
         raise LLMError("模型只照抄了聊天记录")
-
-    def _names(self, room, rows):
-        """可能被模型抄在句首的称呼。"""
-        return tuple(dict.fromkeys((*self.members.bot_names(room), *(row.get("speaker") or "" for row in rows))))
 
     def _remember_image(self, message):
         """下载完成后记下群图片。没点名之前不调用模型。"""
@@ -384,9 +359,7 @@ class Plugin:
             return
         chosen = chosen[:cutoff + 1]
         last = chosen[-1]
-        care = care_kind(ctx.llm, last.get("text"), said_before(chosen[:-1], last.get("sender_id"), self.members.account))
-        # 有人说不想活时一定接，不看门槛。
-        wanted = True if care == CRISIS else self._wants_to_speak(ctx, room, label, chosen, last)
+        wanted = self._wants_to_speak(ctx, room, label, chosen, last)
         if wanted is None:
             if ctx.llm.decision["fallback"]["speak"] <= 0:
                 wanted = False
@@ -402,32 +375,25 @@ class Plugin:
         try:
             personality = ctx.personality(anchor)
             names = self.members.bot_names(room)
-            if not (care and wanted):
-                text = last.get("text") or ""
-                # 只是看看要不要接时，不做向量检索。
-                recall = direct or wanted is True
-                background = self._background(room, self._speaker_ids(chosen), chosen if recall else (), text if recall else "")
-                system = self._system(personality, background, text)
-                turns = idle_turns(chosen, client=ctx.llm, bot_id=bot, names=names, scored=wanted is None)
-                tools = chat_tools(ctx.llm, self.members, room, speakers=self._speakers(chosen),
-                                   before_id=oldest_id(chosen[-IDLE_LINES:])) if direct or wanted else ()
-                reply = ctx.llm_for(anchor, personality=personality).chat(system, turns, tools)
+            text = last.get("text") or ""
+            # 只是看看要不要接时，不做向量检索。
+            recall = direct or wanted is True
+            background = self._background(room, self._speaker_ids(chosen), chosen if recall else (), text if recall else "")
+            system = self._system(personality, background, text)
+            turns = idle_turns(chosen, client=ctx.llm, bot_id=bot, names=names, scored=wanted is None)
+            tools = chat_tools(ctx.llm, self.members, room, speakers=self._speakers(chosen),
+                               before_id=oldest_id(chosen[-IDLE_LINES:])) if direct or wanted else ()
+            reply = ctx.llm_for(anchor, personality=personality).chat(system, turns, tools)
             if wanted is None:
                 score, reply = scored_reply(reply)
                 threshold = self.members.room_speak_threshold(room)
-                if score / TOP_SCORE < threshold or stage_direction(reply):
+                if score / TOP_SCORE < threshold:
                     ctx.logger.info("未点名回应 | 群=%s | 触发=%s | 想接的程度 %d/3，门槛 %.2f | 不说 | %.2f秒",
                                     room, label, score, threshold, time.perf_counter() - started)
                     return
-            if care:
-                turns = idle_turns(chosen, client=ctx.llm, bot_id=bot, names=names)
-                llm = ctx.llm_for(anchor, personality=personality, plain=True)
-                reply = careful(care, lambda system: self._write(llm, system, turns, (), room, chosen))
-                ctx.logger.info("认真回复 | 群=%s | 类别=%s", room, care)
-            else:
-                reply = finished(reply, self.members.reply_limit, self._names(room, chosen))
-                if echoed(reply, chosen, bot):
-                    raise LLMError("模型只照抄了聊天记录")
+            reply = checked_reply(reply, self.members.reply_limit)
+            if echoed(reply, chosen, bot):
+                raise LLMError("模型只照抄了聊天记录")
             ctx.logger.info("对话正文 | 群=%s | %s", room, reply)
         except (LLMError, PersonalityExpired) as error:
             ctx.logger.warning("未点名回应失败：%.2f秒 | %s", time.perf_counter() - started, error)
@@ -439,7 +405,7 @@ class Plugin:
         voice_rows = self.members.recent_room_lines(room, hours * 3600, VOICE_CONTEXT_LINES, clip=None)
         guard = lambda: ctx.personality_guard(personality)
         try:
-            if care or not self._sung(anchor, ctx, reply, guard):
+            if not self._sung(anchor, ctx, reply, guard):
                 speak = self._voice(ctx, room, last.get("text"), reply, voice_rows)
                 deliver_model_reply(ctx, anchor, reply, delivery_guard=guard, speak=speak)
         except SnapshotExpired:

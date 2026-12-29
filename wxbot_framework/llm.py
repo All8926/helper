@@ -642,13 +642,6 @@ class LLMClient:
             suffix = "（只收到思考内容，未取得最终答案）" if _reasoning_text(message) else ""
             raise LLMError("大模型返回了空结果" + suffix)
 
-    def one_word(self, system, user):
-        """只要一个字的判断。不思考，不带工具，几秒没回就算失败。"""
-        payload, wait = self._base_payload(system, user, None, False)
-        payload[self.token_limit_parameter] = 8
-        message, _finish = _choice_message(self._post_json(self.endpoint, payload, min(wait, 8), self._api_key))
-        return str(message.get("content") or "").strip()
-
     def complete_json(self, system, user, image=None, *, thinking=True):
         payload, wait = self._base_payload(system if self.json_mode else system + _JSON_INSTRUCTION,
                                            user, image, thinking)

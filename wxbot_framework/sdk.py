@@ -696,11 +696,10 @@ class PluginContext:
         from .personality import PersonalityState
         return self._members.personality(message.chat_id) if self._members is not None else PersonalityState(message.chat_id)
 
-    def llm_for(self, message, *, personality=None, plain=False):
-        """plain 为真时不带人设，切换人格仍会作废这次回复。"""
+    def llm_for(self, message, *, personality=None):
         from .personality import PersonalityLLM
         state = personality if personality is not None else self.personality(message)
-        prompts = self._members.prompts() if self._members is not None and not plain else None
+        prompts = self._members.prompts() if self._members is not None else None
         # 全局提示词只作为对话的功能要求，总结和成语不再附带。
         thinking = self._members.room_deep_thinking(message.chat_id) if self._members is not None else True
         return PersonalityLLM(self.llm, state, current=lambda: self._members is None or
