@@ -21,7 +21,7 @@ from wxbot_framework.memory import QUERY_CHARS, attach_memory_worker, background
 from wxbot_framework.pacing import counting_send, describe_send
 from wxbot_framework.personality import PersonalityExpired, related_examples
 from wxbot_framework.quoted import reference
-from wxbot_framework.room_behavior import is_slash_command, persona_world
+from wxbot_framework.room_behavior import is_slash_command
 from wxbot_framework.sdk import Message
 from wxbot_framework.speech import deliver_model_reply
 from wxbot_framework.tts import TTSError
@@ -154,13 +154,11 @@ class Plugin:
         native = message.data.get("quoted_message_id") if quoted is not None and quoted.kind == "image" else ""
         return self.images.by_id(native) if native else ""
 
-    def _system(self, personality, background, rows, current):
-        """人设之外的系统提示：说话规矩、全局提示词、记忆、世界书和相近的示例。"""
-        texts = [row.get("text") or "" for row in list(rows)[-2:]] + ([current] if current else [])
+    def _system(self, personality, background, current):
+        """人设之外的系统提示：说话规矩、全局提示词、记忆和相近的示例。"""
         return group_system(
             self.members.global_prompt,
             background=background,
-            world=persona_world(self.members.personalities, personality.name, texts),
             examples=related_examples(self.members.personalities, personality.name, current))
 
     def _answer_later(self, message, ctx, native):
@@ -194,7 +192,7 @@ class Plugin:
         try:
             background, manner = split_manner(
                 self._background(room, [message.sender_id], snapshot.messages, snapshot.current), snapshot.speaker_name, names)
-            system = self._system(personality, background, snapshot.messages, snapshot.current)
+            system = self._system(personality, background, snapshot.current)
             reply = self._write(ctx.llm_for(message, personality=personality), system, turns(manner=manner), tools, room, rows)
         except LLMError as error:
             failed = error
@@ -409,7 +407,7 @@ class Plugin:
                 # 只是看看要不要接时，不做向量检索。
                 recall = direct or wanted is True
                 background = self._background(room, self._speaker_ids(chosen), chosen if recall else (), text if recall else "")
-                system = self._system(personality, background, chosen, text)
+                system = self._system(personality, background, text)
                 turns = idle_turns(chosen, client=ctx.llm, bot_id=bot, names=names, scored=wanted is None)
                 tools = chat_tools(ctx.llm, self.members, room, speakers=self._speakers(chosen),
                                    before_id=oldest_id(chosen[-IDLE_LINES:])) if direct or wanted else ()

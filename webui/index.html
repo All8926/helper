@@ -199,13 +199,12 @@
     </div>
     <div id="groups-panel-persona" class="hidden" role="tabpanel" aria-labelledby="groups-tab-persona">
         <form id="personality-form" class="settings-section">
-          <div class="section-heading"><h2>人格库</h2><div class="account-controls"><button id="personality-import" class="secondary small" type="button">从角色卡导入</button><button id="personality-add" class="secondary small" type="button">添加人格</button></div></div>
-          <input id="personality-file" class="hidden" type="file" accept=".png,.json,application/json,image/png">
+          <div class="section-heading"><h2>人格库</h2><div class="account-controls"><button id="personality-add" class="secondary small" type="button">添加人格</button></div></div>
           <label for="global-prompt">全局提示词</label>
           <textarea id="global-prompt" rows="8" spellcheck="false" placeholder="留空则不附加任务说明"></textarea>
           <label for="reply-limit">回复字数上限<input id="reply-limit" type="number" min="1" max="8000" step="1" value="600"></label>
           <div id="personality-list"></div>
-          <div class="form-footer"><span class="live-hint">关掉的人格不能用指令切换，回复也不会带上它。正在使用的群会保留选择，重新打开后恢复。开场白只在私聊生效。</span><button id="save-personalities" class="primary" type="submit">保存人格</button></div>
+          <div class="form-footer"><span class="live-hint">关掉的人格不能用指令切换，回复也不会带上它。正在使用的群会保留选择，重新打开后恢复。</span><button id="save-personalities" class="primary" type="submit">保存人格</button></div>
         </form>
     </div>
     <div id="groups-panel-voices" class="hidden" role="tabpanel" aria-labelledby="groups-tab-voices">

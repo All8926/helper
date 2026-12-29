@@ -159,7 +159,6 @@ class MemberStore:
                 self.profiles.append((room, key, name.strip(), display.strip(), wxid, normalized))
         self._load_behavior(options)
         self._lock = threading.RLock()
-        self._private_personality_hooks = []
         self._db = None
         self._closed = False
 
@@ -524,17 +523,8 @@ class MemberStore:
         return tuple(item["name"] for item in self.personalities)
 
     def prompts(self):
-        """回复只带上开着的人设正文。世界书另走参考背景，不写进人设。"""
+        """回复只带上开着的人设正文。"""
         return {item["name"]: item.get("prompt", "") for item in self.personalities if item.get("enabled", True)}
-
-    def card_systems(self):
-        """角色卡 system_prompt。请求开始时复制一份，不写进人设正文。"""
-        return {item["name"]: item.get("system_prompt", "") for item in self.personalities
-                if item.get("enabled", True) and item.get("system_prompt")}
-
-    def watch_private_personality(self, hook):
-        """私聊人格切换后通知。群聊切换不走这里。"""
-        self._private_personality_hooks.append(hook)
 
     def room_admins(self, room):
         with self._lock:
@@ -796,20 +786,12 @@ class MemberStore:
     def _sync_private_personality(self, wxid, name):
         """按联系人写入人格。名字变了才增加代际，用来取消这个人还没发出的旧回复。"""
         with self._lock:
-            previous = self.personality(wxid).name
             with self._connection() as db:
                 db.execute("""INSERT INTO room_personalities VALUES(?,?,?,1)
                     ON CONFLICT(account,room) DO UPDATE SET name=excluded.name,
                     generation=room_personalities.generation+1 WHERE room_personalities.name<>excluded.name""",
                            (self.account, wxid, name))
-            current = self.personality(wxid)
-        if previous != name:
-            for hook in list(self._private_personality_hooks):
-                try:
-                    hook(wxid, name)
-                except Exception:
-                    logger.warning("私聊人格切换通知失败：room=%s", wxid, exc_info=True)
-        return current
+            return self.personality(wxid)
 
     def _mutate_config(self, mutate):
         raw = json.loads(self.config_file.read_text(encoding="utf-8-sig"))
@@ -1471,23 +1453,6 @@ class MemberStore:
                 (self.account, message.chat_id, message.sender_id, message.session_id, message.sequence,
                  message.text)).fetchone()
             return row[0] if row else 0
-
-    def has_bot_message(self, room):
-        """这个会话里是否已经有机器人说过的话。"""
-        with self._lock:
-            row = self._connection().execute(
-                "SELECT 1 FROM messages WHERE account=? AND room=? AND bot_generated=1 LIMIT 1",
-                (self.account, room)).fetchone()
-            return row is not None
-
-    def note_bot_text(self, room, text):
-        """把主动发出的文字写入流水。私聊开场白用这个，不依赖一条来消息。"""
-        from .sdk import Message
-        if not isinstance(text, str) or not text.strip():
-            return False
-        message = Message(text.strip(), room, sender_id=self.account, is_group=str(room).endswith("@chatroom"),
-                          is_self=True, session_id="outgoing", sequence=0, data={"bot_generated": True})
-        return self.record(message)
 
     def _open_image_path(self, row):
         """文件还在时返回绝对路径。路径不进提示词。"""

@@ -14,7 +14,7 @@ from wxbot_framework.members import SnapshotExpired
 from wxbot_framework.memory import QUERY_CHARS, attach_memory_worker, background_text, release_memory_worker
 from wxbot_framework.personality import related_examples
 from wxbot_framework.quoted import reference
-from wxbot_framework.room_behavior import is_slash_command, persona_world
+from wxbot_framework.room_behavior import is_slash_command
 from wxbot_framework.speech import send_text
 from wxbot_framework.tts import TTSError
 from wxbot_framework.vision import catalog
@@ -29,7 +29,6 @@ class Plugin:
             raise ValueError("私聊对话需要 history_enabled: true")
         ctx.llm  # 启动时核对配置，不请求接口。
         self.memory = attach_memory_worker(self.members, getattr(ctx, "memory_config_path", None), ctx.logger)
-        self.members.watch_private_personality(self._maybe_greet)
 
     def on_unload(self, ctx):
         self._closed = True
@@ -140,7 +139,6 @@ class Plugin:
                 snapshot, background=background_text(
                     self.members, message.chat_id, [message.sender_id], "\n".join(texts)[-QUERY_CHARS:],
                     getattr(self.memory, "config_path", None)), tools=tools, system=self.members.global_prompt,
-                world=persona_world(self.members.personalities, personality.name, texts[-3:]),
                 examples=related_examples(self.members.personalities, personality.name, snapshot.current), **common)
         except LLMError as error:
             failed = error
@@ -224,21 +222,6 @@ class Plugin:
         quoted = reference(message)
         native = message.data.get("quoted_message_id") if quoted is not None and quoted.kind == "image" else ""
         return self.images.by_id(native) if native else ""
-
-    def _maybe_greet(self, wxid, name):
-        """切到带开场白的人格，且这个私聊还没有机器人消息时，发一次并写入记录。"""
-        if self._closed or name == "默认" or wxid not in self.members.private_contacts:
-            return
-        item = next((row for row in self.members.personalities
-                     if row.get("name") == name and row.get("enabled", True)), None)
-        greeting = (item or {}).get("greeting", "").strip()
-        if not greeting or self.members.has_bot_message(wxid):
-            return
-        self.ctx.send_text(wxid, greeting)
-        try:
-            self.members.note_bot_text(wxid, greeting)
-        except Exception:
-            self.ctx.logger.warning("开场白已发出，但没有写入流水")
 
     def _remember_image(self, message):
         """下载完成后记下这张私聊图片。图片本身不触发回复。"""

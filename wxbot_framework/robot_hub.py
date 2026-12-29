@@ -174,7 +174,6 @@ class RobotProxy:
     def test_model(self, data): return self.request('model-test', data)
     def save_room_behavior(self, data): return self.request('room-behavior', data)
     def save_private_chat(self, data): return self.request('private-chat', data)
-    def import_character_card(self, data): return self.request('character-card', data)
     def plugin_action(self, data): return self.request('plugin', data)
     def plugin_editor(self, name):
         from urllib.parse import urlencode

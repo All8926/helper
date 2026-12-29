@@ -23,7 +23,6 @@ from wxbot_framework.memory import (
     SUMMARY_CHARS,
     render_background,
 )
-from wxbot_framework.room_behavior import constant_lore
 from wxbot_framework.personality import PersonalityState, system_with_personality
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -86,14 +85,13 @@ def _tool_chars():
     return _chars(json.dumps(spec, ensure_ascii=False))
 
 
-def assemble(card, *, memory="light", history_lines=12, history_width=12, world=""):
+def assemble(card, *, memory="light", history_lines=12, history_width=12):
     name = "默认" if card is None else card["name"]
     state = PersonalityState("room@chatroom", name, 1)
     prompts = None if card is None else {name: card["prompt"]}
-    card_system = "" if card is None else card.get("system_prompt") or ""
-    note = context_note("2026-12-14", speaker="老周", background=_memory(memory), world=world)
+    note = context_note("2026-12-14", speaker="老周", background=_memory(memory))
     system = system_with_personality(
-        merge_system(GLOBAL, note), state, prompts, plain=True, card_system=card_system)
+        merge_system(GLOBAL, note), state, prompts, plain=True)
     turns = _history(history_lines, history_width)
     history_chars = sum(_chars(turn["content"]) if isinstance(turn["content"], str) else 0 for turn in turns)
     return {
@@ -146,9 +144,8 @@ def main():
         card = parsed_by_name.get(filename)
         if card is None:
             continue
-        world = constant_lore(card["world_book"])
         for memory in ("empty", "light", "full"):
-            built = assemble(card, memory=memory, history_lines=PROMPT_LINES, history_width=80, world=world)
+            built = assemble(card, memory=memory, history_lines=PROMPT_LINES, history_width=80)
             scenarios[f"{filename}:{memory}"] = {
                 key: built[key] for key in ("system_chars", "history_chars", "tool_chars", "total_chars")
             }

@@ -530,21 +530,6 @@ class PanelController:
         self._allow_private_contacts(cleaned['contacts'])
         return self.configuration()
 
-    def import_character_card(self, data):
-        """把酒馆角色卡解析成一份人格，不写入配置。"""
-        import base64
-        from .character_card import parse_character_card
-        if not isinstance(data, dict):
-            raise PanelError('配置格式不正确')
-        content = data.get('content')
-        if not isinstance(content, str) or not content.strip():
-            raise PanelError('请选择角色卡文件')
-        try:
-            raw = base64.b64decode(content, validate=True)
-            return parse_character_card(raw, data.get('name') or '')
-        except (ValueError, PanelError) as error:
-            raise PanelError(str(error)) from None
-
     def _allow_private_contacts(self, contacts):
         """白名单非空时，把私聊联系人补进去，否则这些会话到不了插件。"""
         if not contacts:

@@ -38,9 +38,9 @@ SCORE_RULE = """没人点名叫你。先看最后这句，给自己想不想接�
 TOP_SCORE = 3
 
 
-def group_system(global_prompt="", *, background="", world="", examples=""):
+def group_system(global_prompt="", *, background="", examples=""):
     """规矩和全局提示词每轮一样，放在会变的背景前面。时间写在最后一条用户消息里。"""
-    return merge_system(GROUP_RULES, global_prompt, context_note(background=background, world=world, examples=examples))
+    return merge_system(GROUP_RULES, global_prompt, context_note(background=background, examples=examples))
 
 
 def split_manner(background, name, names=()):

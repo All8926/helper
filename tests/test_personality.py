@@ -53,6 +53,22 @@ class PersonalityTests(unittest.TestCase):
         self.store.record(msg)
         return msg
 
+    def test_only_the_style_paragraph_reaches_the_model_and_old_card_fields_are_kept(self):
+        old = {"system_prompt": "旧系统提示", "post_history": "旧后置", "greeting": "旧开场白",
+               "world_book": [{"keys": [], "content": "旧世界书", "constant": True, "enabled": True}]}
+        self.store.apply_personalities([{"name": "嘴臭", "prompt": "说话短。", "previous": "嘴臭", **old}])
+        self.setup_chat()
+        self.store.set_personality(ROOM, "嘴臭")
+        self.plugin = ChatPlugin()
+        self.plugin.on_load(self.ctx)
+        self.addCleanup(self.plugin.on_unload, self.ctx)
+        self.plugin.on_message(self.chat(), self.ctx)
+        system, _turns = dialogue_args(self.ctx._llm.chat)
+        self.assertTrue(system.startswith("说话短。"))
+        for text in ("旧系统提示", "旧后置", "旧开场白", "旧世界书"):
+            self.assertNotIn(text, system)
+        self.assertEqual({key: self.store.personalities[0][key] for key in old}, old)
+
     def setup_chat(self, provider=None):
         self.backend.capabilities = ("text.quote.send",)
         self.backend.send_quote_text = lambda room, original_id, text: self.backend.sent.append((room, text, original_id)) or True

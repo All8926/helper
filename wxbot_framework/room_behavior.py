@@ -21,8 +21,6 @@ MAX_WORLD_ENTRIES = 48
 MAX_WORLD_KEYS = 8
 MAX_WORLD_KEY = 32
 MAX_WORLD_CONTENT = 4000
-WORLD_NOTE_LIMIT = 1500
-CONSTANT_LORE_LIMIT = 8000
 MAX_VOICE_LIBRARY = 24
 DEFAULT_CONTEXT_HOURS = 6
 DEFAULT_CONTEXT_LIMIT = 300
@@ -112,48 +110,10 @@ def persona_item(personalities, name):
     return next((row for row in personalities or () if row.get("name") == name and row.get("enabled", True)), None) or {}
 
 
-def persona_world(personalities, name, texts):
-    """世界书放进参考背景，不写进人设。常驻条目在前，关键词条目按当前文本匹配。"""
-    book = persona_item(personalities, name).get("world_book") or []
-    return "\n".join(part for part in (constant_lore(book), world_note(book, texts)) if part)
-
-
-def constant_lore(entries, limit=CONSTANT_LORE_LIMIT):
-    """常驻条目只作为背景。关键词条目不进这里。"""
-    chosen, used = [], 0
-    for item in entries or ():
-        if not item.get("enabled", True) or not item.get("constant"):
-            continue
-        content = item.get("content") or ""
-        if not content or used >= limit:
-            break
-        piece = content[:limit - used]
-        chosen.append(piece)
-        used += len(piece)
-    return "\n\n".join(chosen)
-
-
-def world_note(entries, texts, limit=WORLD_NOTE_LIMIT):
-    """只收关键词条目，按当前文本做不区分大小写的子串匹配。合计不超过上限。"""
-    blob = "\n".join(text for text in texts if isinstance(text, str)).casefold()
-    chosen, used = [], 0
-    for item in entries or ():
-        if not item.get("enabled", True) or item.get("constant"):
-            continue
-        keys = [key.casefold() for key in item.get("keys") or [] if key]
-        if not any(key in blob for key in keys):
-            continue
-        content = item.get("content") or ""
-        if not content or used >= limit:
-            break
-        piece = content[:limit - used]
-        chosen.append(piece)
-        used += len(piece)
-    return "\n".join(chosen)
-
-
 def normalize_personalities(raw):
-    """整理人格库。没有配置就是空的，不预置任何人格。"""
+    """整理人格库。没有配置就是空的，不预置任何人格。
+
+    回复只用 prompt。系统提示、后置指令、开场白和世界书是旧角色卡留下的，只保存，不使用。"""
     if raw is None:
         return []
     if not isinstance(raw, list) or len(raw) > MAX_PERSONALITIES:
@@ -202,12 +162,8 @@ def public_personalities(items):
 
 
 def persona_signature(item):
-    """人设、系统提示、后置指令、开场白和世界书变了，正在发出的旧回复就要作废。"""
-    books = tuple((tuple(entry.get("keys") or ()), entry.get("content", ""),
-                   bool(entry.get("constant")), bool(entry.get("enabled", True)))
-                  for entry in item.get("world_book") or [])
-    return (item.get("prompt", ""), item.get("system_prompt", ""), item.get("post_history", ""),
-            item.get("greeting", ""), books)
+    """说话风格变了，正在发出的旧回复就要作废。"""
+    return item.get("prompt", "")
 
 
 def normalize_voice_library(raw):

@@ -83,8 +83,6 @@ class PanelHandler(BaseHTTPRequestHandler):
                 limit = 2 * 1024 * 1024 if path in ('/api/plugin-source', '/api/plugin-reset', '/api/plugin-business') else 65536
                 if path == '/api/moments-publish':
                     limit = 29 * 1024 * 1024
-                if path == '/api/character-card':
-                    limit = 8 * 1024 * 1024
                 # Text is split downstream; its size is constrained by available
                 # resources instead of a separate fixed message-size limit.
                 if size < 1 or (path != '/api/send-text' and size > limit):
@@ -149,8 +147,6 @@ class PanelHandler(BaseHTTPRequestHandler):
                     return self.send(200, controller.save_room_behavior(data))
                 if path == '/api/private-chat':
                     return self.send(200, controller.save_private_chat(data))
-                if path == '/api/character-card':
-                    return self.send(200, controller.import_character_card(data))
                 if path == '/api/model-test':
                     return self.send(200, controller.test_model(data))
                 actions = {'/api/start': lambda: controller.start(), '/api/stop': lambda: controller.stop(),

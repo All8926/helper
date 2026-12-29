@@ -64,8 +64,8 @@ def related_examples(personalities, name, text, limit=_RELATED_KEEP):
     return "\n".join(fill_card_names(sample, name) for _, _, sample in sorted(scored)[:limit])
 
 
-def system_with_personality(system, state, prompts=None, *, plain=False, card_system=""):
-    """有人格时，角色卡系统提示在最前，人设在后。system 是这次的说话规矩和参考背景。
+def system_with_personality(system, state, prompts=None, *, plain=False):
+    """有人格时，说话风格在最前。system 是这次的说话规矩和参考背景。
 
     人格名只是给人选的标签，不写给模型，否则选了「通用」它会以为自己叫通用。
     人设和规矩每轮不变，放在会变的背景前面，服务商的前缀缓存才能命中。"""
@@ -74,9 +74,8 @@ def system_with_personality(system, state, prompts=None, *, plain=False, card_sy
     if not isinstance(prompt, str):
         return text
     prompt = clip_examples(fill_card_names(prompt, state.name))
-    card = card_system.strip() if isinstance(card_system, str) else ""
     note = "对话示例只学口气，里面的句子和事不要照搬。" if _EXAMPLE in prompt else ""
-    return "\n\n".join(part for part in (card, prompt.strip(), note, text) if part)
+    return "\n\n".join(part for part in (prompt.strip(), note, text) if part)
 
 
 def _accepts(func, name):
@@ -102,14 +101,11 @@ def _complete(client, system, user, *, image=None, thinking=True):
 
 
 class PersonalityLLM:
-    def __init__(self, client, state, *, current, prompts=None, guard=None, thinking=True,
-                 card_systems=None):
+    def __init__(self, client, state, *, current, prompts=None, guard=None, thinking=True):
         self.client, self.state, self.current = client, state, current
-        # 请求开始时记下人设和角色卡系统提示，避免保存新文案时改写已经发出的请求。
+        # 请求开始时记下人设，避免保存新文案时改写已经发出的请求。
         self.prompts = None if prompts is None else {key: value for key, value in prompts.items()
                                                      if isinstance(value, str)}
-        self.card_systems = None if card_systems is None else {
-            key: value for key, value in card_systems.items() if isinstance(value, str)}
         self.guard = guard
         self.thinking = thinking is not False
 
@@ -127,9 +123,7 @@ class PersonalityLLM:
             raise PersonalityExpired("人格已切换")
         if isinstance(system, str) and system:
             system = fill_card_names(system, self.state.name)
-        card = "" if self.card_systems is None else self.card_systems.get(self.state.name, "")
-        card = fill_card_names(card, self.state.name)
-        prepared = system_with_personality(system, self.state, self.prompts, plain=True, card_system=card)
+        prepared = system_with_personality(system, self.state, self.prompts, plain=True)
         result = self.client.chat(prepared, user, tools, thinking=self.thinking)
         if not self.current():
             raise PersonalityExpired("人格已切换")

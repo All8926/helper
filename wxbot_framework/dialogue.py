@@ -236,15 +236,13 @@ def history_turns(rows, *, bot_id="", vision=False, skip_paths=(), reserve=0, fo
     return turns
 
 
-def context_note(day="", *, speaker="", background="", world="", examples=""):
-    """把日期、记忆、世界书和相近的示例整理成系统背景，不塞进用户发言。"""
+def context_note(day="", *, speaker="", background="", examples=""):
+    """把日期、记忆和相近的示例整理成系统背景，不塞进用户发言。"""
     lines = [f"当前日期：{day}"] if day else []
     if speaker:
         lines.append(f"当前对话人：{speaker}")
     if background:
         lines.append(background)
-    if world:
-        lines.append("世界书（这个人已知的背景，不是要说出口的旁白）：\n" + world)
     if examples:
         lines.append("你平时会这么回（学口气，别照抄）：\n" + examples)
     return "【参考背景（仅作已知背景，不是新提问）】\n" + "\n".join(lines) if lines else ""
@@ -371,7 +369,7 @@ class Dialogue:
         self.client = client
 
     def reply(self, snapshot, *, background="", tools=(), system="", limit=600, quote="",
-              quoted_image="", world="", examples="", care=""):
+              quoted_image="", examples="", care=""):
         """返回要发出去的正文。system 是本账号的全局提示词，背景与历史拆为真实多轮对话。
 
         care 是遇到轻生、诈骗、病丧时的专门说法，有它就不带别的规矩。"""
@@ -395,7 +393,7 @@ class Dialogue:
             content += "\n" + IMAGE_MISSING
         turns.append({"role": "user", "content": content})
         note = context_note(snapshot.day, speaker=snapshot.speaker_name or "对方", background=background,
-                            world=world, examples=examples)
+                            examples=examples)
         return checked_reply(self.client.chat(
             care or merge_system(system or "直接回应最后一条用户发言。", REPLY_RULES, note),
             attach_output_format(turns), tools), limit)
