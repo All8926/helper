@@ -10,6 +10,7 @@ import sys
 import threading
 import types
 import uuid
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -50,6 +51,11 @@ class ScheduledService:
         return call
 
 
+CONCURRENCY = ("serial", "chat")
+# 按会话并行的插件最多同时处理这么多个会话，其余会话排队。
+CHAT_WORKERS = 8
+
+
 @dataclass(frozen=True)
 class PluginSpec:
     name: str
@@ -59,6 +65,115 @@ class PluginSpec:
     requires: frozenset
     message_types: frozenset = frozenset({1})
     default_enabled: bool = True
+    # serial：所有消息排一条队。chat：同一个会话里按顺序，不同会话同时处理。
+    concurrency: str = "serial"
+
+
+class CallbackGate:
+    """按会话并行的插件用它代替回调锁。
+
+    回调可以同时进。重载和停用用 acquire 等里面的回调都出来，等的时候不放新的进。"""
+
+    def __init__(self):
+        self._changed = threading.Condition()
+        self._inside = {}
+        self._closing = 0
+
+    def enter(self, timeout=None):
+        me = threading.get_ident()
+        with self._changed:
+            if not self._changed.wait_for(lambda: not self._closing or me in self._inside, timeout):
+                return False
+            self._inside[me] = self._inside.get(me, 0) + 1
+            return True
+
+    def leave(self):
+        me = threading.get_ident()
+        with self._changed:
+            if self._inside.get(me, 0) <= 1:
+                self._inside.pop(me, None)
+            else:
+                self._inside[me] -= 1
+            self._changed.notify_all()
+
+    def acquire(self, timeout=-1):
+        """等别的线程里的回调都结束。自己正在回调里时不用等自己。timeout 为 0 表示不等。"""
+        me = threading.get_ident()
+        with self._changed:
+            self._closing += 1
+            if self._changed.wait_for(lambda: not any(owner != me for owner in self._inside),
+                                      None if timeout < 0 else timeout):
+                return True
+            self._closing -= 1
+            self._changed.notify_all()
+            return False
+
+    def release(self):
+        with self._changed:
+            self._closing -= 1
+            self._changed.notify_all()
+
+
+class ChatLanes:
+    """同一个会话的消息按到达顺序一条一条处理，不同会话同时处理。
+
+    有消息时才起线程，处理完就退出。一个会话在等模型时，别的会话照常回复。"""
+
+    def __init__(self, handle, name, *, workers=CHAT_WORKERS, capacity=128):
+        self._handle, self._name = handle, name
+        self._limit, self._capacity = workers, capacity
+        self._changed = threading.Condition()
+        self._waiting = {}
+        self._ready = deque()
+        self._busy = set()
+        self._workers = 0
+        self._size = 0
+
+    def put(self, message):
+        """排进这条消息所属会话的队尾。积压太多时返回 False，这条不收。"""
+        chat = getattr(message, "chat_id", "") or ""
+        with self._changed:
+            if self._size >= self._capacity:
+                return False
+            rows = self._waiting.get(chat)
+            if rows is None:
+                rows = self._waiting[chat] = deque()
+            rows.append(message)
+            self._size += 1
+            if chat not in self._busy and len(rows) == 1:
+                self._ready.append(chat)
+            if self._workers < min(self._limit, len(self._ready) + len(self._busy)):
+                self._workers += 1
+                threading.Thread(target=self._work, name=f"Plugin.{self._name}.chat", daemon=True).start()
+        return True
+
+    def _work(self):
+        while True:
+            with self._changed:
+                if not self._ready:
+                    self._workers -= 1
+                    self._changed.notify_all()
+                    return
+                chat = self._ready.popleft()
+                rows = self._waiting[chat]
+                message = rows.popleft()
+                self._size -= 1
+                self._busy.add(chat)
+            try:
+                self._handle(message)
+            finally:
+                with self._changed:
+                    self._busy.discard(chat)
+                    if rows:
+                        # 这个会话还有消息时排到队尾，让别的会话先轮到。
+                        self._ready.append(chat)
+                    else:
+                        self._waiting.pop(chat, None)
+
+    def drain(self):
+        """等正在处理和还在排队的消息都处理完。"""
+        with self._changed:
+            self._changed.wait_for(lambda: not self._workers)
 
 
 class PluginRecord:
@@ -67,7 +182,10 @@ class PluginRecord:
         self.module_name = module_name
         self.queue = queue.Queue(maxsize=queue_size)
         self.stop_event = threading.Event()
-        self.callback_lock = threading.RLock()
+        by_chat = getattr(spec, "concurrency", "serial") == "chat"
+        self.lanes = ChatLanes(self._handle_in_lane, spec.name, capacity=queue_size) if by_chat else None
+        self.callback_lock = CallbackGate() if by_chat else threading.RLock()
+        self._counting = threading.Lock()
         self.active = True
         self.handled = self.errors = self.dropped = 0
         self.last_error = ""
@@ -79,9 +197,40 @@ class PluginRecord:
         try:
             self.queue.put_nowait(message)
         except queue.Full:
+            self._note_dropped()
+
+    def _note_dropped(self):
+        with self._counting:
             self.dropped += 1
-            if self.dropped == 1 or self.dropped % 100 == 0:
-                self.context.logger.warning("插件队列已满，累计丢弃 %d 条", self.dropped)
+            dropped = self.dropped
+        if dropped == 1 or dropped % 100 == 0:
+            self.context.logger.warning("插件队列已满，累计丢弃 %d 条", dropped)
+
+    def _call(self, message):
+        try:
+            if self.spec.api == "legacy":
+                service = LegacyService(self.context._service, message.session_id)
+                self.instance.on_message(message.protocol, copy.deepcopy(dict(message.data)), service)
+            else:
+                self.instance.on_message(message, self.context)
+            with self._counting:
+                self.handled += 1
+        except BaseException as error:
+            with self._counting:
+                self.errors += 1
+                self.last_error = str(error)
+            self.context.logger.exception("插件处理消息失败；继续处理后续消息")
+
+    def _handle_in_lane(self, message):
+        try:
+            self.callback_lock.enter()
+            try:
+                if self.active:
+                    self._call(message)
+            finally:
+                self.callback_lock.leave()
+        finally:
+            self.queue.task_done()
 
     def _run(self):
         try:
@@ -90,25 +239,35 @@ class PluginRecord:
                     message = self.queue.get(timeout=0.2)
                 except queue.Empty:
                     continue
+                if self.lanes is not None:
+                    # 交给这个会话自己的队列。处理完才算这条消息结束。
+                    if not self.lanes.put(message):
+                        self._note_dropped()
+                        self.queue.task_done()
+                    continue
                 try:
                     with self.callback_lock:
-                        if not self.active:
-                            continue
-                        try:
-                            if self.spec.api == "legacy":
-                                service = LegacyService(self.context._service, message.session_id)
-                                self.instance.on_message(message.protocol, copy.deepcopy(dict(message.data)), service)
-                            else:
-                                self.instance.on_message(message, self.context)
-                            self.handled += 1
-                        except BaseException as error:
-                            self.errors += 1
-                            self.last_error = str(error)
-                            self.context.logger.exception("插件处理消息失败；继续处理后续消息")
+                        if self.active:
+                            self._call(message)
                 finally:
                     self.queue.task_done()
         finally:
+            if self.lanes is not None:
+                # 和串行插件一样，等手上的回调返回后再释放资源。
+                self.lanes.drain()
             self.unload()
+
+    def begin_scheduled(self, timeout):
+        """定时动作开始前占位。串行插件和消息回调排队；按会话并行的插件只和重载、停用互斥。"""
+        if self.lanes is None:
+            return self.callback_lock.acquire(timeout=timeout)
+        return self.callback_lock.enter(timeout)
+
+    def end_scheduled(self):
+        if self.lanes is None:
+            self.callback_lock.release()
+        else:
+            self.callback_lock.leave()
 
     def unload(self):
         try:
@@ -185,8 +344,11 @@ class PluginManager:
                 if (not isinstance(message_types, list) or not message_types or
                         any(type(value) is not int or value <= 0 for value in message_types)):
                     raise ValueError("plugin.json 的 message_types 必须是非空正整数列表")
+                concurrency = manifest.get("concurrency", "serial")
+                if concurrency not in CONCURRENCY:
+                    raise ValueError("plugin.json 的 concurrency 只能是 serial 或 chat")
                 specs[name] = PluginSpec(name, path, api, str(manifest.get("description", "")),
-                                         frozenset(requires), frozenset(message_types), default_enabled)
+                                         frozenset(requires), frozenset(message_types), default_enabled, concurrency)
             except Exception as error:
                 self.load_errors[directory.name] = str(error)
                 logger.error("插件 %s 无法发现：%s", directory.name, error)
@@ -325,8 +487,8 @@ class PluginManager:
             record = self.records.get(name)
         if record is None:
             raise RuntimeError('对应插件未启用或未加载')
-        # 和普通回调串行；重载/停用时不能同时执行两个实例。
-        if not record.callback_lock.acquire(timeout=2):
+        # 串行插件里和普通回调排队；重载/停用时不能同时执行两个实例。
+        if not record.begin_scheduled(2):
             raise RuntimeError('插件正忙，跳过定时动作')
         try:
             if not record.active or not self.service.session_is_current(session) or not valid():
@@ -348,7 +510,7 @@ class PluginManager:
                 raise RuntimeError('插件报告任务未完成')
             return result
         finally:
-            record.callback_lock.release()
+            record.end_scheduled()
 
     def status(self):
         specs = self.discover()

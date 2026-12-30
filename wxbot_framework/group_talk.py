@@ -37,9 +37,28 @@ SCORE_RULE = """没人点名叫你。先看最后这句，给自己想不想接�
 TOP_SCORE = 3
 
 
-def group_system(global_prompt="", *, background="", examples=""):
+# 这次回复带了联网搜索工具时，规矩里讲「查」的两处换成下面的说法。
+# 不换的话，规矩说看不到实时数据、别说查一下，工具说明又让它去查，模型经常干脆不查。
+_SEARCH_WORDING = (
+    ("没有身体，也看不到实时数据，", "没有身体，实时的事要用联网搜索查了才知道，"),
+    ("- 不知道就说不知道，不编经历和数据，也别说「刚查了」「我查一下」。",
+     "- 天气、新闻、价格、赛事这类实时的事，和拿不准的事实，先用联网搜索查到再答。查不到就说不知道，"
+     "不编经历和数据，也别发「我查一下」让人等。"),
+)
+
+
+def group_rules(search=False):
+    """群里说话的规矩。search 表示这次回复能用联网搜索。"""
+    rules = GROUP_RULES
+    if search:
+        for plain, searching in _SEARCH_WORDING:
+            rules = rules.replace(plain, searching)
+    return rules
+
+
+def group_system(global_prompt="", *, background="", examples="", search=False):
     """规矩和全局提示词每轮一样，放在会变的背景前面。时间写在最后一条用户消息里。"""
-    return merge_system(GROUP_RULES, global_prompt, context_note(background=background, examples=examples))
+    return merge_system(group_rules(search), global_prompt, context_note(background=background, examples=examples))
 
 
 def split_manner(background, name, names=()):

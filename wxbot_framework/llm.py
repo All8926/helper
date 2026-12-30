@@ -9,7 +9,9 @@ from ipaddress import ip_address
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import Request
+
+from .transport import urlopen
 
 MAX_TOOL_ROUNDS = 2
 TOOL_RESULT_LIMIT = 3000
@@ -101,6 +103,18 @@ def _turn_off_thinking(payload):
         payload["reasoning_effort"] = "low"
         changed = True
     return changed
+
+
+# 对话和看图的请求失败后再发一次。决策、搜索、向量失败了各有退路，不重试。
+CHAT_RETRIES = 1
+# 再试之前等多久：被限流、服务端出错、连接断开。限流时服务端给了 Retry-After 就按它的来，夹在 0.5–5 秒之间。
+RETRY_LIMITED_SECONDS = 1.0
+RETRY_SERVER_SECONDS = 0.5
+RETRY_CONNECTION_SECONDS = 0.3
+# 再试时至少要剩这么多秒，或者剩下超时的一半。
+RETRY_FLOOR_SECONDS = 3.0
+_pause = time.sleep
+_now = time.monotonic
 
 
 class LLMError(RuntimeError):
@@ -223,8 +237,37 @@ def public_vision(raw):
     return {"base_url": value["base_url"], "model": value["model"], "api_key_configured": bool(value["api_key"])}
 
 
-def post_json(url, payload, timeout, api_key, *, label="大模型"):
-    """发送一次 JSON 并解析响应。不记录密钥和正文，错误信息里也不带响应原文。"""
+def _retry_wait(error):
+    """这次失败过一会儿再发可能就好时，返回要等的秒数。再发也没用的返回 None。
+
+    限流、服务端出错、连接断开值得再试。密钥、参数这类 4xx 再发也一样。
+    等到超时的不再试：时间已经用完，再等一轮群里的话题早过去了。"""
+    if isinstance(error, HTTPError):
+        if error.code in (408, 429):
+            try:
+                asked = float((error.headers or {}).get("Retry-After"))
+            except (TypeError, ValueError, AttributeError):
+                asked = RETRY_LIMITED_SECONDS
+            return min(5.0, max(0.5, asked)) if math.isfinite(asked) else RETRY_LIMITED_SECONDS
+        return RETRY_SERVER_SECONDS if error.code >= 500 else None
+    if isinstance(error, TimeoutError) or isinstance(getattr(error, "reason", None), TimeoutError):
+        return None
+    return RETRY_CONNECTION_SECONDS
+
+
+def _discard(error):
+    """错误响应的正文不读也不留，直接关掉。"""
+    if isinstance(error, HTTPError):
+        try:
+            error.close()
+        except Exception:
+            pass
+
+
+def post_json(url, payload, timeout, api_key, *, label="大模型", retries=0):
+    """发送 JSON 并解析响应。不记录密钥和正文，错误信息里也不带响应原文。
+
+    retries 是失败后最多再发几次。连同等待，总共不超过 timeout 秒。"""
     worldguide = is_worldguide_url(url)
     # 部分网关会拦截 urllib 默认的 User-Agent。
     headers = {"Content-Type": "application/json", "User-Agent": "helper/1.0"}
@@ -233,16 +276,34 @@ def post_json(url, payload, timeout, api_key, *, label="大模型"):
     else:
         headers["Authorization"] = "Bearer " + api_key
     try:
-        request = Request(url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-                          headers=headers, method="POST")
-        if worldguide:
-            request.add_unredirected_header("Authorization", "Bearer " + api_key)
-        with urlopen(request, timeout=timeout) as response:
-            raw = response.read(1024 * 1024 + 1)
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        started, left, attempt = _now(), timeout, 0
+        while True:
+            request = Request(url, data=body, headers=headers, method="POST")
+            if worldguide:
+                request.add_unredirected_header("Authorization", "Bearer " + api_key)
+            try:
+                with urlopen(request, timeout=left) as response:
+                    raw = response.read(1024 * 1024 + 1)
+                break
+            except (URLError, TimeoutError, OSError) as error:
+                wait = _retry_wait(error) if attempt < retries else None
+                if wait is None:
+                    raise
+                left = timeout - (_now() - started) - wait
+                # 剩下的时间不够模型答完一次，就不再试。
+                if left < min(RETRY_FLOOR_SECONDS, timeout / 2):
+                    raise
+                attempt += 1
+                reason = f"HTTP {error.code}" if isinstance(error, HTTPError) else "连接断开"
+                _discard(error)
+                logging.getLogger("LLM").warning("%s请求失败（%s），%.1f 秒后再试一次", label, reason, wait)
+                _pause(wait)
         if len(raw) > 1024 * 1024:
             raise LLMError(f"{label}响应过大")
         return json.loads(raw)
     except HTTPError as error:
+        _discard(error)
         if worldguide and error.code == 429:
             noun = "WorldGuide" if label == "大模型" else label
             raise LLMError(f"{noun} 请求受限（HTTP 429），请稍后再试", status=429) from None
@@ -590,7 +651,7 @@ class LLMClient:
             if reason:
                 logging.getLogger("LLM").info("%s", reason)
                 raise LLMError(reason)
-        result = post_json(url, payload, timeout, api_key)
+        result = post_json(url, payload, timeout, api_key, retries=CHAT_RETRIES)
         if self.usage is not None:
             self.usage.record(result, self.model, role=role or self.usage_role)
         return result

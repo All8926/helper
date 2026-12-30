@@ -13,7 +13,7 @@ from PIL import Image
 
 from wxbot_framework.chat_tools import Tool, chat_tools, web_search_tool
 from wxbot_framework.decision import Decider, normalize_decision, public_decision
-from wxbot_framework.llm import MAX_TOOL_ROUNDS, LLMClient, LLMError
+from wxbot_framework.llm import MAX_TOOL_ROUNDS, LLMClient, LLMError, post_json
 from wxbot_framework.vision import SeenImages, vision_data_url
 from plugins.idiom_chain.judge import IdiomJudge
 
@@ -309,6 +309,81 @@ class LLMTests(unittest.TestCase):
                 self.client.complete_json("private prompt", "private content")
         self.assertEqual(call.call_count, 1)
         self.assertNotIn("private", str(caught.exception))
+
+    def test_busy_server_and_dropped_connection_get_one_more_try(self):
+        for failure, pause in ((HTTPError("https://example.test", 503, "busy", {}, None), 0.5),
+                               (HTTPError("https://example.test", 529, "overloaded", {}, None), 0.5),
+                               (HTTPError("https://example.test", 429, "slow down", {}, None), 1.0),
+                               (URLError("connection reset"), 0.3), (ConnectionResetError("reset"), 0.3)):
+            with self.subTest(failure=str(failure)), patch("wxbot_framework.llm._pause") as slept, patch(
+                    "wxbot_framework.llm.urlopen", side_effect=[failure, self.response("好了")]) as call, \
+                    self.assertLogs("LLM", level="WARNING") as logs:
+                self.assertEqual(self.client.chat("规则", "问题"), "好了")
+                self.assertEqual(call.call_count, 2)
+                slept.assert_called_once_with(pause)
+                first, second = (item.kwargs["timeout"] for item in call.call_args_list)
+                self.assertEqual(first, self.client.timeout)
+                # 等待和第二次请求加起来不超过配置的超时。
+                self.assertLessEqual(second, self.client.timeout - pause)
+                self.assertGreater(second, self.client.timeout - pause - 1)
+                self.assertEqual(call.call_args_list[0].args[0].data, call.call_args_list[1].args[0].data)
+                self.assertNotIn("dummy-test-key", "".join(logs.output))
+
+    def test_the_second_failure_is_reported_without_a_third_try(self):
+        failure = HTTPError("https://example.test", 502, "bad gateway", {}, None)
+        with patch("wxbot_framework.llm._pause"), patch("wxbot_framework.llm.urlopen", side_effect=failure) as call, \
+                self.assertLogs("LLM", level="WARNING"):
+            with self.assertRaises(LLMError) as caught:
+                self.client.chat("规则", "问题")
+        self.assertEqual(call.call_count, 2)
+        self.assertEqual(caught.exception.status, 502)
+
+    def test_timeouts_and_bad_requests_are_not_tried_again(self):
+        for failure in (TimeoutError("timed out"), URLError(TimeoutError("timed out")),
+                        HTTPError("https://example.test", 401, "key", {}, None),
+                        HTTPError("https://example.test", 404, "model", {}, None)):
+            with self.subTest(failure=repr(failure)), patch("wxbot_framework.llm._pause") as slept, patch(
+                    "wxbot_framework.llm.urlopen", side_effect=failure) as call:
+                with self.assertRaises(LLMError):
+                    self.client.chat("规则", "问题")
+                self.assertEqual(call.call_count, 1)
+                slept.assert_not_called()
+
+    def test_rate_limit_wait_follows_the_server_within_bounds(self):
+        for header, pause in (("2", 2.0), ("0", 0.5), ("90", 5.0), ("Wed, 21 Oct 2026 07:28:00 GMT", 1.0), ("nan", 1.0)):
+            failure = HTTPError("https://example.test", 429, "slow down", {"Retry-After": header}, None)
+            with self.subTest(header=header), patch("wxbot_framework.llm._pause") as slept, patch(
+                    "wxbot_framework.llm.urlopen", side_effect=[failure, self.response("好了")]), \
+                    self.assertLogs("LLM", level="WARNING"):
+                self.assertEqual(self.client.chat("规则", "问题"), "好了")
+                slept.assert_called_once_with(pause)
+
+    def test_no_retry_when_too_little_time_is_left(self):
+        failure = HTTPError("https://example.test", 503, "busy", {}, None)
+        for timeout, calls in ((1.2, 2), (0.8, 1), (30, 2)):
+            with self.subTest(timeout=timeout), patch("wxbot_framework.llm._pause"), patch(
+                    "wxbot_framework.llm.urlopen", side_effect=[failure, self.response("{}")]) as call:
+                try:
+                    post_json("https://example.test/v1", {}, timeout, "dummy-test-key", retries=1)
+                except LLMError:
+                    pass
+                self.assertEqual(call.call_count, calls)
+        # 第一次就快把时间用完时，也不再试。
+        clock = iter([100.0, 128.0])
+        with patch("wxbot_framework.llm._pause"), patch("wxbot_framework.llm._now", lambda: next(clock)), patch(
+                "wxbot_framework.llm.urlopen", side_effect=[failure, self.response("{}")]) as call:
+            with self.assertRaises(LLMError):
+                post_json("https://example.test/v1", {}, 30, "dummy-test-key", retries=1)
+        self.assertEqual(call.call_count, 1)
+
+    def test_only_chat_requests_are_retried(self):
+        failure = HTTPError("https://example.test", 503, "busy", {}, None)
+        with patch("wxbot_framework.llm._pause") as slept, patch(
+                "wxbot_framework.llm.urlopen", side_effect=[failure, self.response("{}")]) as call:
+            with self.assertRaises(LLMError):
+                post_json("https://example.test/v1", {}, 20, "dummy-test-key", label="联网搜索")
+        self.assertEqual(call.call_count, 1)
+        slept.assert_not_called()
 
     def test_config_from_utf8_bom_file(self):
         with tempfile.TemporaryDirectory() as directory:

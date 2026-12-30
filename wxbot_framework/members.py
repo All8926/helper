@@ -232,6 +232,8 @@ class MemberStore:
                     text TEXT NOT NULL, received_at TEXT NOT NULL, session_id TEXT NOT NULL,
                     sequence INTEGER NOT NULL, is_self INTEGER NOT NULL);
                 CREATE INDEX IF NOT EXISTS messages_by_member ON messages(account, room, sender_id, id);
+                -- 取上下文和看群都按「这个群、最近一段时间」读。没有这条索引时每次要把这个群的全部历史扫一遍。
+                CREATE INDEX IF NOT EXISTS messages_by_room_time ON messages(account, room, received_at);
                 CREATE UNIQUE INDEX IF NOT EXISTS messages_by_sequence
                     ON messages(account, session_id, sequence) WHERE sequence > 0;
                 CREATE TABLE IF NOT EXISTS chat_buffers (
@@ -1117,6 +1119,14 @@ class MemberStore:
             return self._connection().execute("""SELECT 1 FROM messages WHERE account=? AND room=? AND sender_id=?
                 AND to_bot=1 AND id>? LIMIT 1""",
                 (self.account, row["room"], row["sender_id"], row["id"])).fetchone() is not None
+
+    def next_line_from(self, room, sender_id, after_id):
+        """这个人在这条之后说的下一句，没有就返回 None。机器人自己的话不算。"""
+        with self._lock:
+            row = self._connection().execute("""SELECT * FROM messages WHERE account=? AND room=? AND sender_id=?
+                AND id>? AND bot_generated=0 ORDER BY id LIMIT 1""",
+                (self.account, room, sender_id, after_id)).fetchone()
+            return dict(row) if row else None
 
     def _threaded(self, room, row, people):
         """补上机器人这句回的是谁。people 记住这次已经查过的编号。"""

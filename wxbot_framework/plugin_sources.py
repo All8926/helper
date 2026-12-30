@@ -151,6 +151,8 @@ class PluginSources:
             raise ValueError('plugin.json 的 message_types 应为正整数列表')
         if type(value.get('default_enabled', True)) is not bool:
             raise ValueError('plugin.json 的 default_enabled 应为布尔值')
+        if value.get('concurrency', 'serial') not in ('serial', 'chat'):
+            raise ValueError('plugin.json 的 concurrency 只能是 serial 或 chat')
 
     def prepare(self, name, texts):
         self.validate(name, texts)

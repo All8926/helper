@@ -18,6 +18,7 @@ from .sdk import Message, ServiceFacade
 from .members import MemberStore
 from .personality import prepare_switch
 from .room_behavior import chat_switch, command_blocked, is_slash_command, speak_activity
+from .token_usage import FLUSH_SECONDS, open_usage
 
 logger = logging.getLogger("Bot")
 
@@ -583,6 +584,9 @@ class BotApplication:
                 self.members.initialize()
                 # 配置文件里的人格选择属于当前账号；启动时写回数据库。
                 self.members._apply_saved_personalities()
+            # 运行期间用量先记在内存里，隔几秒合并写一次文件。回复前查上限、回复后入账都不等磁盘。
+            self._usage_book = open_usage(self.store.path.parent / ".runtime" / "token_usage.json")
+            self._usage_book.defer(FLUSH_SECONDS)
             self.plugins.reload()
             if self.config.get("console", True):
                 threading.Thread(target=self._read_console, name="BotConsole", daemon=True).start()
@@ -641,10 +645,16 @@ class BotApplication:
                 self.plugins.shutdown()
             finally:
                 try:
-                    if self.members is not None:
-                        self.members.close()
+                    # 插件都停了再把最后几秒的用量写进文件，之后恢复成每笔都写。
+                    book = getattr(self, "_usage_book", None)
+                    if book is not None:
+                        book.defer(0)
                 finally:
-                    self.stopped_event.set()
+                    try:
+                        if self.members is not None:
+                            self.members.close()
+                    finally:
+                        self.stopped_event.set()
         if not cleaned:
             raise RuntimeError("原生连接未能清理；保留 DLL，请查看日志后再启动")
         self._shutdown_complete = True

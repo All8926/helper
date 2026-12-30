@@ -4,11 +4,14 @@ from __future__ import annotations
 import json
 import logging
 import math
+import operator
 import queue
 import re
 import threading
 import time
 import uuid
+from array import array
+from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 
 from .llm import LLMError, acceptable_url, post_json
@@ -29,6 +32,10 @@ KEEPER_PREVIEW = 400
 BATCH_CHARS = 6000
 BATCH_DAYS = 7
 QUERY_CHARS = 400
+# 检索时在当前这句后面补的上文。只补最近几句，多了会把检索带到别人的闲聊上。
+RECALL_CONTEXT_CHARS = 120
+# 内存里最多留这么多个向量分量，约 64 MB。超过时先丢最久没用到的会话。
+VECTOR_CACHE_NUMBERS = 8_000_000
 CONTINUITY = timedelta(minutes=10)
 CHECK_GAP = 600
 TITLE_LIMIT = 120
@@ -161,6 +168,32 @@ def tokenize(text):
             continue
         index += 1
     return tokens
+
+
+def recall_query(current, earlier=()):
+    """检索长期记忆用的文字。当前这句排在最前，后面补最近的几句上文。
+
+    关键词检索只取开头的 64 个词。当前这句放在末尾时排不进去，搜到的是前面的闲聊。
+    earlier 从旧到新。"""
+    head = " ".join(str(current or "").split())[:QUERY_CHARS]
+    parts, spare = ([head] if head else []), min(RECALL_CONTEXT_CHARS, QUERY_CHARS - len(head))
+    for text in reversed(list(earlier)):
+        line = " ".join(str(text or "").split())
+        if not line or line in parts:
+            continue
+        if spare <= 0:
+            break
+        parts.append(line[:spare])
+        spare -= len(parts[-1]) + 1
+    return "\n".join(parts)
+
+
+def quote_of(row):
+    """流水里这一行引用的那句话，没有就是空。"""
+    try:
+        return row["quote"] or ""
+    except (KeyError, IndexError, TypeError):
+        return ""
 
 
 def match_query(text):
@@ -571,23 +604,68 @@ def wipe_memory(db, account, room):
     db.execute("DELETE FROM memory_progress WHERE account=? AND room=?", (account, room))
 
 
-def _decode_item(row):
+_ITEM_COLUMNS = "id, room, layer, subject, title, content, source_ids, embedding_model, updated_at"
+
+
+def _parse_vector(raw):
+    """库里的向量文本解析成一串数。空的、坏的都返回 None。"""
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+        return array("d", parsed) if isinstance(parsed, list) and parsed else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _decode_item(row, *, vectors=False):
+    """一条记忆。向量有一千多维，只有 vectors 为真时才解析，平时留空。"""
     try:
         source_ids = json.loads(row["source_ids"])
     except (TypeError, json.JSONDecodeError):
         source_ids = []
     vector = []
-    if row["embedding"]:
-        try:
-            parsed = json.loads(row["embedding"])
-            if isinstance(parsed, list):
-                vector = [float(number) for number in parsed]
-        except (TypeError, ValueError, json.JSONDecodeError):
-            vector = []
+    if vectors and "embedding" in row.keys():
+        vector = list(_parse_vector(row["embedding"]) or ())
     return {"id": row["id"], "room": row["room"], "layer": row["layer"], "subject": row["subject"] or "",
             "title": row["title"], "content": row["content"], "source_ids": source_ids,
             "embedding": vector, "embedding_model": row["embedding_model"] or "",
             "updated_at": row["updated_at"]}
+
+
+_dot = getattr(math, "sumprod", None) or (lambda left, right: sum(map(operator.mul, left, right)))
+
+
+class VectorCache:
+    """解析好的记忆向量，按会话留在内存里，回复时不用每次重新解析。
+
+    每条记着当时的 updated_at。库里这条改过、删掉或换了向量模型，下次检索时会重新读。"""
+
+    def __init__(self, limit=VECTOR_CACHE_NUMBERS):
+        self.limit = limit
+        self._lock = threading.Lock()
+        self._rooms = OrderedDict()
+
+    def known(self, room):
+        with self._lock:
+            found = self._rooms.get(room)
+            if found is None:
+                return {}
+            self._rooms.move_to_end(room)
+            return dict(found)
+
+    def keep(self, room, entries):
+        """换成这次核对过的条目。总量超限时丢掉最久没用到的其他会话。"""
+        with self._lock:
+            self._rooms[room] = entries
+            self._rooms.move_to_end(room)
+            total = sum(len(entry[1]) for rows in self._rooms.values() for entry in rows.values())
+            while total > self.limit and len(self._rooms) > 1:
+                _, dropped = self._rooms.popitem(last=False)
+                total -= sum(len(entry[1]) for entry in dropped.values())
+
+
+_CACHE_SETUP = threading.Lock()
 
 
 class MemoryStore:
@@ -599,10 +677,25 @@ class MemoryStore:
     def _db(self):
         return self.members._connection()
 
+    def _vector_cache(self):
+        """这个账号的向量缓存挂在成员库上。回复时每次新建 MemoryStore，缓存要比它活得久。"""
+        cache = getattr(self.members, "_memory_vectors", None)
+        if cache is None:
+            with _CACHE_SETUP:
+                cache = getattr(self.members, "_memory_vectors", None)
+                if cache is None:
+                    cache = VectorCache()
+                    try:
+                        self.members._memory_vectors = cache
+                    except AttributeError:
+                        pass
+        return cache
+
     def list_items(self, room):
+        """这个会话的全部记忆，不带向量。按向量找用 search_vector。"""
         with self.members._lock:
             rows = self._db().execute(
-                "SELECT * FROM memory_items WHERE account=? AND room=? ORDER BY updated_at DESC, id",
+                f"SELECT {_ITEM_COLUMNS} FROM memory_items WHERE account=? AND room=? ORDER BY updated_at DESC, id",
                 (self.members.account, room)).fetchall()
         return [_decode_item(row) for row in rows]
 
@@ -636,7 +729,8 @@ class MemoryStore:
         try:
             with self.members._lock:
                 rows = self._db().execute(
-                    """SELECT m.*, bm25(memory_items_fts) AS score
+                    f"""SELECT {", ".join("m." + name for name in _ITEM_COLUMNS.split(", "))},
+                           bm25(memory_items_fts) AS score
                        FROM memory_items_fts f JOIN memory_items m ON m.id=f.item_id
                        WHERE f.account=? AND f.room=? AND memory_items_fts MATCH ?
                        ORDER BY score ASC, m.updated_at DESC LIMIT ?""",
@@ -649,15 +743,53 @@ class MemoryStore:
     def search_vector(self, room, vector, model, limit=8):
         if not vector or limit <= 0:
             return []
+        try:
+            query = [float(number) for number in vector]
+        except (TypeError, ValueError):
+            return []
+        query_norm = math.sqrt(_dot(query, query))
+        if query_norm == 0:
+            return []
+        rows, vectors = self._room_vectors(room, model)
         ranked = []
-        for item in self.list_items(room):
-            if item["embedding_model"] != model or len(item["embedding"]) != len(vector):
+        for row in rows:
+            numbers, norm = vectors[row["id"]]
+            if norm == 0 or len(numbers) != len(query):
                 continue
-            score = cosine(vector, item["embedding"])
+            score = _dot(query, numbers) / (query_norm * norm)
             if score > 0:
-                ranked.append((score, item))
+                ranked.append((score, row))
         ranked.sort(key=lambda pair: pair[0], reverse=True)
-        return [item for _, item in ranked[:limit]]
+        return [_decode_item(row) for _, row in ranked[:limit]]
+
+    def _room_vectors(self, room, model):
+        """这个会话里用 model 算过向量的条目，和它们解析好的向量。只重新读改过的那几条。"""
+        cache = self._vector_cache()
+        known = cache.known(room)
+        with self.members._lock:
+            rows = self._db().execute(
+                f"""SELECT {_ITEM_COLUMNS}, embedding_dim FROM memory_items
+                    WHERE account=? AND room=? AND COALESCE(embedding_model,'')=? ORDER BY updated_at DESC, id""",
+                (self.members.account, room, model or "")).fetchall()
+        stamps = {row["id"]: (row["updated_at"], row["embedding_model"] or "", row["embedding_dim"]) for row in rows}
+        entries = {item_id: known[item_id] for item_id, stamp in stamps.items()
+                   if item_id in known and known[item_id][0] == stamp}
+        missing = [item_id for item_id in stamps if item_id not in entries]
+        for start in range(0, len(missing), 200):
+            part = missing[start:start + 200]
+            with self.members._lock:
+                found = self._db().execute(
+                    f"""SELECT id, embedding, embedding_model, embedding_dim, updated_at FROM memory_items
+                        WHERE account=? AND id IN ({",".join("?" * len(part))})""",
+                    (self.members.account, *part)).fetchall()
+            for row in found:
+                numbers = _parse_vector(row["embedding"]) or array("d")
+                # 戳用读向量这一刻的值。和上面那次查询之间条目被改过时，下次会发现对不上再读一遍。
+                entries[row["id"]] = ((row["updated_at"], row["embedding_model"] or "", row["embedding_dim"]),
+                                      numbers, math.sqrt(_dot(numbers, numbers)))
+        cache.keep(room, entries)
+        rows = [row for row in rows if row["id"] in entries]
+        return rows, {item_id: entry[1:] for item_id, entry in entries.items()}
 
     def migrate(self, room):
         """把旧档案和群日记收进来，只做一次。已有材料时，书签停在当时的最后一条原文。"""
@@ -702,44 +834,48 @@ class MemoryStore:
                 (self.members.account, room, until, now))
         return True
 
-    def load_messages(self, room):
+    def load_messages(self, room, after_id=None):
+        """这个会话的原文，从旧到新。给了 after_id 就只读它之后的。"""
         from .summary import CONTROL
         from .text import group_command
         with self.members._lock:
             rows = self._db().execute(
                 """SELECT id, sender_id, text, received_at, bot_generated, kind FROM messages
-                   WHERE account=? AND room=? ORDER BY id""",
-                (self.members.account, room)).fetchall()
-            messages = []
-            for row in rows:
-                kind = row["kind"] or "text"
-                text = " ".join((row["text"] or "").split())
-                image = kind == "image"
-                if image and not text:
-                    text = "[图片]"
-                command = (not image and (not text or "WXBOT_AT_CHAT_PROBE" in text
-                           or group_command(text) or text.split(maxsplit=1)[0] in CONTROL))
-                if command:
-                    continue
-                try:
-                    moment = _stamp(row["received_at"])
-                except ValueError:
-                    continue
-                speaker = self.members._context_speaker(room, row["sender_id"], row["bot_generated"])
-                window_text = "图" if image or not text else text[:LINE_LIMIT]
-                messages.append({
-                    "id": row["id"], "sender_id": row["sender_id"], "speaker": speaker,
-                    "bot": bool(row["bot_generated"]), "text": text[:4000], "kind": "image" if image else "text",
-                    "at": moment, "day": moment.astimezone(_beijing()).date().isoformat(),
-                    "window_text": window_text, "memorable": bool(text),
-                })
+                   WHERE account=? AND room=? AND id>? ORDER BY id""",
+                (self.members.account, room, -1 if after_id is None else after_id)).fetchall()
+        messages, speakers = [], {}
+        for row in rows:
+            kind = row["kind"] or "text"
+            text = " ".join((row["text"] or "").split())
+            image = kind == "image"
+            if image and not text:
+                text = "[图片]"
+            command = (not image and (not text or "WXBOT_AT_CHAT_PROBE" in text
+                       or group_command(text) or text.split(maxsplit=1)[0] in CONTROL))
+            if command:
+                continue
+            try:
+                moment = _stamp(row["received_at"])
+            except ValueError:
+                continue
+            who = (row["sender_id"], bool(row["bot_generated"]))
+            if who not in speakers:
+                speakers[who] = self.members._context_speaker(room, row["sender_id"], row["bot_generated"])
+            window_text = "图" if image or not text else text[:LINE_LIMIT]
+            messages.append({
+                "id": row["id"], "sender_id": row["sender_id"], "speaker": speakers[who],
+                "bot": bool(row["bot_generated"]), "text": text[:4000], "kind": "image" if image else "text",
+                "at": moment, "day": moment.astimezone(_beijing()).date().isoformat(),
+                "window_text": window_text, "memorable": bool(text),
+            })
         return messages
 
     def prepare(self, room):
         """取出下一批滑出窗口的原文。没有可整理的内容时返回 None。"""
         self.migrate(room)
-        messages = self.load_messages(room)
         state = self.progress(room)
+        # 书签之前的原文已经整理过，也早就滑出了回复窗口，不用再读。
+        messages = self.load_messages(room, state["until_id"])
         pending = pending_messages(messages, state["until_id"])
         batches = build_batches([message for message in pending if message["memorable"]])
         if not batches:
@@ -771,7 +907,7 @@ class MemoryStore:
             current_generation = self.generation(room)
             if current_generation != generation:
                 return False
-            rows = db.execute("SELECT * FROM memory_items WHERE account=? AND room=?",
+            rows = db.execute(f"SELECT {_ITEM_COLUMNS} FROM memory_items WHERE account=? AND room=?",
                               (self.members.account, room)).fetchall()
             current = {row["id"]: _decode_item(row) for row in rows}
             private = not str(room).endswith("@chatroom")
@@ -811,10 +947,11 @@ class MemoryStore:
                     if layer == "core" and self._over_core(current, private, subject, {"title": title, "content": content}, old):
                         layer, subject = "archive", ""
                     vector = vectors.get(_norm(title + "\n" + content))
-                    embedding = vector[0] if vector else old["embedding"]
-                    model = vector[1] if vector else old["embedding_model"]
-                    self._write_row(db, dict(old, layer=layer, subject=subject, title=title, content=content,
-                                            updated_at=now, embedding=embedding, embedding_model=model), room)
+                    changed = dict(old, layer=layer, subject=subject, title=title, content=content, updated_at=now)
+                    if vector:
+                        changed.update(embedding=vector[0], embedding_model=vector[1])
+                    # 这次没算出新向量时，库里原来的向量原样留着。
+                    self._write_row(db, changed, room, keep_vector=not vector)
                     current[old["id"]] = dict(old, layer=layer, subject=subject, title=title, content=content)
             db.execute(
                 """INSERT INTO memory_progress(account,room,until_id,last_error,summary,migrated,updated_at)
@@ -842,19 +979,29 @@ class MemoryStore:
         self._write_row(db, item, room)
         return item["id"]
 
-    def _write_row(self, db, item, room):
-        db.execute(
-            """INSERT INTO memory_items(id,account,room,layer,subject,title,content,source_ids,embedding,
-                   embedding_model,embedding_dim,created_at,updated_at)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
-               ON CONFLICT(id) DO UPDATE SET layer=excluded.layer, subject=excluded.subject,
-               title=excluded.title, content=excluded.content, source_ids=excluded.source_ids,
-               embedding=excluded.embedding, embedding_model=excluded.embedding_model,
-               embedding_dim=excluded.embedding_dim, updated_at=excluded.updated_at""",
-            (item["id"], self.members.account, room, item["layer"], item["subject"], item["title"], item["content"],
-             json.dumps(item.get("source_ids") or [], ensure_ascii=False),
-             json.dumps(item.get("embedding") or []), item.get("embedding_model") or "",
-             len(item.get("embedding") or []), item.get("created_at") or item["updated_at"], item["updated_at"]))
+    def _write_row(self, db, item, room, *, keep_vector=False):
+        """写入一条记忆。keep_vector 为真时只改文字，不动库里已有的向量。"""
+        if keep_vector:
+            db.execute(
+                """UPDATE memory_items SET layer=?, subject=?, title=?, content=?, source_ids=?, updated_at=?
+                   WHERE account=? AND id=?""",
+                (item["layer"], item["subject"], item["title"], item["content"],
+                 json.dumps(item.get("source_ids") or [], ensure_ascii=False), item["updated_at"],
+                 self.members.account, item["id"]))
+        else:
+            db.execute(
+                """INSERT INTO memory_items(id,account,room,layer,subject,title,content,source_ids,embedding,
+                       embedding_model,embedding_dim,created_at,updated_at)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+                   ON CONFLICT(id) DO UPDATE SET layer=excluded.layer, subject=excluded.subject,
+                   title=excluded.title, content=excluded.content, source_ids=excluded.source_ids,
+                   embedding=excluded.embedding, embedding_model=excluded.embedding_model,
+                   embedding_dim=excluded.embedding_dim, updated_at=excluded.updated_at""",
+                (item["id"], self.members.account, room, item["layer"], item["subject"], item["title"],
+                 item["content"], json.dumps(item.get("source_ids") or [], ensure_ascii=False),
+                 json.dumps(item.get("embedding") or []), item.get("embedding_model") or "",
+                 len(item.get("embedding") or []), item.get("created_at") or item["updated_at"],
+                 item["updated_at"]))
         _fts_delete(db, item["id"])
         db.execute("INSERT INTO memory_items_fts(item_id,account,room,tokens) VALUES(?,?,?,?)",
                    (item["id"], self.members.account, room, " ".join(tokenize(item["title"] + "\n" + item["content"]))))
@@ -887,7 +1034,7 @@ def background_text(members, room, speaker_ids, query, config_path=None):
         options = load_memory_config(config_path)
         if query.strip() and embedding_ready(options):
             try:
-                found = embed_texts(options, [query[-QUERY_CHARS:]], usage=_usage_book(members))
+                found = embed_texts(options, [query[:QUERY_CHARS]], usage=_usage_book(members))
                 vector = [item for item in store.search_vector(room, found[0], options["embedding"]["model"], 8)
                           if item["id"] in {row["id"] for row in pool}]
             except (LLMError, ValueError, OSError):

@@ -86,7 +86,8 @@ def worth_asking(rows, bot_id):
 class RoomListener:
     """每个群一份状态，艾特回复和未点名回应靠它错开，同一句话只会被接一次。
 
-    seen 是已经处理过的最后一条人类发言，busy 是正在生成的点名回复数，calls 是被点名的次数。"""
+    seen 是已经处理过的最后一条人类发言，busy 是正在生成的点名回复数，calls 是被点名的次数，
+    speaking 表示这个群有一句插话正在后台写。"""
 
     def __init__(self):
         self._lock = threading.Lock()
@@ -94,7 +95,21 @@ class RoomListener:
 
     def _state(self, room):
         return self._rooms.setdefault(room, {"seen": None, "glanced": None, "beats": [], "judged": [],
-                                             "due": None, "retry_after": None, "busy": 0, "calls": 0})
+                                             "due": None, "retry_after": None, "busy": 0, "calls": 0,
+                                             "speaking": False})
+
+    def speak_started(self, room):
+        """这个群开始在后台写一句插话。已经有一句在写时返回 False。"""
+        with self._lock:
+            state = self._state(room)
+            if state["speaking"]:
+                return False
+            state["speaking"] = True
+            return True
+
+    def speak_done(self, room):
+        with self._lock:
+            self._state(room)["speaking"] = False
 
     def bot_spoke(self, room, now=None):
         """机器人主动说了一句，算进每小时上限。"""
@@ -155,6 +170,9 @@ class RoomListener:
             state = self._state(room)
             state["beats"] = [item for item in state["beats"] if moment - item < HOUR]
             if state["busy"] or (state["retry_after"] is not None and moment < state["retry_after"]):
+                return None
+            if state["speaking"]:
+                # 上一句插话还在写。这期间有人说话留下的 due 不动，写完后再判断。
                 return None
             fresh = last_id is not None and last_id > (state["seen"] or 0)
             allowed = limit > 0 and (direct or len(state["beats"]) < limit)

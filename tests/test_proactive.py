@@ -15,7 +15,8 @@ from plugins.mention_chat import Plugin
 from wxbot_framework import proactive as pro
 from wxbot_framework.chat_tools import chat_tools
 from wxbot_framework.dialogue import FAILED_LINES, SING_CRITERIA, checked_reply, sing_state, singable
-from wxbot_framework.llm import LLMError
+from wxbot_framework.group_talk import GROUP_RULES, group_rules
+from wxbot_framework.llm import LLMError, normalize_web_search
 from wxbot_framework.room_behavior import BehaviorError, normalize_global_prompt, normalize_reply_limit, normalize_room_setting
 from wxbot_framework.sdk import Message
 from wxbot_framework.vision import catalog, vision_data_url
@@ -105,6 +106,32 @@ class FilterTests(unittest.TestCase):
         self.assertIsNone(take(300, last_id=3))
         self.assertEqual(take(300, last_id=3, limit=2), "beat")
         self.assertEqual(take(121 + pro.HOUR, last_id=4), "beat")
+
+    def test_a_room_writing_in_the_background_is_not_asked_again_until_it_finishes(self):
+        listener = pro.RoomListener()
+        self.assertTrue(listener.speak_started(ROOM))
+        self.assertFalse(listener.speak_started(ROOM))
+        self.assertTrue(listener.speak_started("别的群"))
+        listener.heard(ROOM, now=0)
+        self.assertIsNone(listener.take(ROOM, minutes=0, limit=3, last_id=1, quiet=True, now=10))
+        listener.speak_done(ROOM)
+        # 写的时候有人说的那句没有被吞掉。
+        self.assertEqual(listener.take(ROOM, minutes=0, limit=3, last_id=1, quiet=True, now=11), "hot")
+        self.assertTrue(listener.speak_started(ROOM))
+
+    def test_search_wording_replaces_both_lines_about_looking_things_up(self):
+        self.assertEqual(group_rules(), GROUP_RULES)
+        searching = group_rules(search=True)
+        for plain in ("看不到实时数据", "也别说「刚查了」「我查一下」"):
+            self.assertIn(plain, GROUP_RULES)
+            self.assertNotIn(plain, searching)
+        self.assertIn("实时的事要用联网搜索查了才知道", searching)
+        self.assertIn("先用联网搜索查到再答", searching)
+        self.assertIn("不编经历和数据", searching)
+        # 其余的规矩一字不动。
+        self.assertEqual(len(searching.splitlines()), len(GROUP_RULES.splitlines()))
+        changed = [index for index, (old, new) in enumerate(zip(GROUP_RULES.splitlines(), searching.splitlines())) if old != new]
+        self.assertEqual(len(changed), 2)
 
     def test_follow_up_ignores_the_hourly_limit(self):
         listener = pro.RoomListener()
@@ -577,6 +604,192 @@ class PluginTests(unittest.TestCase):
         while time.perf_counter() < deadline and not self.looked:
             time.sleep(0.05)
         self.assertIn(vision_data_url(red), self.looked)
+
+    def bare(self, sequence, sender=CAT, text="@机器人\u2005"):
+        return self.message(text, sender=sender, sequence=sequence,
+                            data={"native_message_id": sequence, "at_members": (ROBOT,), "is_at_self": True})
+
+    def plain(self, text, sequence, sender=CAT):
+        return self.message(text, sender=sender, sequence=sequence, data={"native_message_id": sequence})
+
+    def test_a_bare_call_is_answered_together_with_the_line_that_follows(self):
+        self.start()
+        self.plugin.bare_wait = 5
+        call, follow = self.bare(1), self.plain("今晚吃什么", 2)
+        self.store.record(call)
+        timer = threading.Timer(0.3, self.store.record, args=(follow,))
+        timer.start()
+        began = time.monotonic()
+        self.plugin.on_message(call, self.ctx)
+        timer.join()
+        # 等到后一句就回，不用等满。
+        self.assertLess(time.monotonic() - began, 3)
+        self.plugin.on_message(follow, self.ctx)
+        # 只回一次，回的和引用的都是后面那句。
+        self.assertEqual(self.backend.sent, [(ROOM, "这是回答。", 2)])
+        self.assertEqual(len(self.named), 1)
+        self.assertIn("今晚吃什么", self.named[0][1][-1]["content"])
+        rows = self.store.recent_room_lines(ROOM, 600, 10)
+        self.assertEqual([row["text"] for row in rows][-2:], ["今晚吃什么", "这是回答。"])
+        self.assertEqual(rows[-1]["reply_sender"], CAT)
+        # 后面那句已经回过，安静之后不再当成没点名的话去接。
+        self.plugin._watch_once(now=self.later())
+        self.assertEqual(self.spoken, [])
+        self.assertEqual(len(self.backend.sent), 1)
+
+    def test_a_bare_call_with_nothing_after_it_is_answered_after_a_short_wait(self):
+        self.start(unnamed=False)
+        self.plugin.bare_wait = 0.3
+        began = time.monotonic()
+        call = self.bare(1)
+        self.store.record(call)
+        self.plugin.on_message(call, self.ctx)
+        self.assertGreaterEqual(time.monotonic() - began, 0.3)
+        self.assertEqual(self.backend.sent, [(ROOM, "这是回答。", 1)])
+
+    def test_a_call_with_words_or_a_wait_of_zero_is_answered_at_once(self):
+        self.start(unnamed=False)
+        self.plugin.bare_wait = 30
+        self.at("今晚吃什么", 1)
+        self.assertEqual(self.backend.sent, [(ROOM, "这是回答。", 1)])
+        self.plugin.bare_wait = 0
+        call = self.bare(2)
+        self.store.record(call)
+        self.plugin.on_message(call, self.ctx)
+        self.assertEqual(self.backend.sent[-1], (ROOM, "这是回答。", 2))
+
+    def test_a_bare_call_that_waited_in_the_queue_does_not_wait_again(self):
+        self.start(unnamed=False)
+        self.plugin.bare_wait = 30
+        call = Message("@机器人\u2005", ROOM, sender_id=CAT, is_group=True, session_id="test", sequence=1,
+                       received_at=time.monotonic() - 60,
+                       data={"native_message_id": 1, "at_members": (ROBOT,), "is_at_self": True})
+        self.store.record(call)
+        self.plugin.on_message(call, self.ctx)
+        self.assertEqual(self.backend.sent, [(ROOM, "这是回答。", 1)])
+
+    def test_lines_that_do_not_finish_the_call_are_not_merged(self):
+        cases = (("@别人\u2005 你看这个", {}), ("/帮助", {}), ("看这张", {"quote": "别人「原话」"}), ("", {"kind": "image"}))
+        for index, (text, extra) in enumerate(cases):
+            with self.subTest(text=text, extra=extra):
+                self.start(unnamed=False)
+                self.plugin.bare_wait = 30
+                self.assertFalse(self.plugin._completes_call({"text": text, "kind": "text", "quote": "", **extra}))
+                self.plugin.on_unload(self.ctx)
+        self.start(unnamed=False)
+        self.assertTrue(self.plugin._completes_call({"text": "今晚吃什么", "kind": "text", "quote": ""}))
+        # 别人插的话不算。等的是叫机器人的这个人。
+        self.plugin.bare_wait = 0.3
+        call = self.bare(1)
+        self.store.record(call)
+        self.store.record(self.plain("我也想知道", 2, sender=OTHER))
+        self.plugin.on_message(call, self.ctx)
+        self.assertEqual(self.backend.sent, [(ROOM, "这是回答。", 1)])
+        # 接着发的是对别人说的话：不并，直接回那声。
+        self.plugin.bare_wait = 30
+        again = self.bare(3)
+        self.store.record(again)
+        self.store.record(self.plain("@别人\u2005 你看这个", 4))
+        self.plugin.on_message(again, self.ctx)
+        self.assertEqual(self.backend.sent[-1], (ROOM, "这是回答。", 3))
+
+    def test_calling_twice_in_a_row_still_gets_one_answer(self):
+        self.start(unnamed=False)
+        self.plugin.bare_wait = 5
+        call, second = self.bare(1), self.bare(2, text="@机器人\u2005今晚吃什么")
+        self.store.record(call)
+        timer = threading.Timer(0.2, self.store.record, args=(second,))
+        timer.start()
+        self.plugin.on_message(call, self.ctx)
+        timer.join()
+        self.assertEqual(self.backend.sent, [])
+        self.plugin.on_message(second, self.ctx)
+        self.assertEqual(self.backend.sent, [(ROOM, "这是回答。", 2)])
+
+    def test_what_counts_as_a_bare_call(self):
+        self.start(unnamed=False)
+        self.store.room_settings[ROOM]["aliases"] = ["小助手"]
+        for text, bare in (("@机器人\u2005", True), ("@机器人\u2005 ？", True), ("@机器人\u2005😂", True),
+                           ("小助手", True), ("小助手！", True), ("@机器人\u2005在吗", False),
+                           ("小助手今晚吃什么", False), ("@机器人\u2005 1", False)):
+            with self.subTest(text=text):
+                self.assertEqual(self.plugin._bare_call(self.bare(1, text=text)), bare)
+        quoted = Message("@机器人\u2005", ROOM, sender_id=CAT, is_group=True, session_id="test", sequence=1, type=49)
+        self.assertFalse(self.plugin._bare_call(quoted))
+        from plugins.mention_chat import BARE_CALL_SECONDS, _bare_seconds
+        for options, seconds in (({}, BARE_CALL_SECONDS), ({"bare_call_seconds": 0}, 0), ({"bare_call_seconds": 1.5}, 1.5),
+                                 ({"bare_call_seconds": 11}, BARE_CALL_SECONDS), ({"bare_call_seconds": True}, BARE_CALL_SECONDS),
+                                 ({"bare_call_seconds": "3"}, BARE_CALL_SECONDS), (None, BARE_CALL_SECONDS)):
+            with self.subTest(options=options):
+                self.assertEqual(_bare_seconds(options), seconds)
+
+    def test_rules_about_looking_things_up_follow_the_search_tool(self):
+        self.start()
+        self.at("今晚吃什么", 1)
+        self.assertIn(GROUP_RULES, self.named[-1][0])
+        self.ctx._llm.web_search = normalize_web_search({"enabled": True, "provider": "doubao"})
+        self.at("明天天气怎么样", 2)
+        system = self.named[-1][0]
+        self.assertIn(group_rules(search=True), system)
+        self.assertNotIn("看不到实时数据", system)
+        self.assertNotIn("也别说「刚查了」「我查一下」", system)
+        self.assertIn("先用联网搜索查到再答", system)
+        # 接着跟机器人说的话带着搜索工具，规矩也跟着换。
+        self.say("那后天呢", 3)
+        self.plugin._watch_once(now=self.later())
+        system, _, tools = self.spoken[-1]
+        self.assertIn("web_search", tools)
+        self.assertIn(group_rules(search=True), system)
+
+    def test_memory_is_looked_up_by_the_current_line_first(self):
+        self.start(unnamed=False)
+        for index in range(6):
+            self.store.record(self.plain(f"前面的闲聊第{index}句", 10 + index, sender=OTHER))
+        with patch("plugins.mention_chat.background_text", return_value="") as recall:
+            self.at("上次说的火锅店叫什么", 30)
+            query = recall.call_args.args[3]
+            self.assertEqual(query.split("\n")[0], "上次说的火锅店叫什么")
+            self.assertEqual(query.split("\n")[1], "前面的闲聊第5句")
+            self.assertEqual(recall.call_args.args[2], [CAT])
+            # 问到别人时，那个人的名字留在检索词里。
+            self.say("@机器人\u2005@别人\u2005 爱吃什么", 31, at_members=(ROBOT, OTHER), is_at_self=True)
+            self.assertEqual(recall.call_args.args[3].split("\n")[0], "@别人 爱吃什么")
+
+    def test_background_replies_leave_the_watch_free_and_one_room_writes_one_line_at_a_time(self):
+        self.start()
+        self.at("今晚吃什么", 1)
+        self.say("那明天吃啥", 2)
+        entered, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def chat(system, user, tools=(), **_kwargs):
+            self.spoken.append((system, user, [tool.name for tool in tools]))
+            entered.set()
+            release.wait(10)
+            return "要不吃烧烤"
+
+        self.ctx._llm.chat.side_effect = chat
+        began = time.monotonic()
+        self.plugin._watch_once(now=self.later(), background=True)
+        self.assertLess(time.monotonic() - began, 1)
+        self.assertTrue(entered.wait(3))
+        # 这句还在写，群里又有人说话：不再起第二句。
+        self.say("有人吗", 3)
+        self.plugin._watch_once(now=self.later(20), background=True)
+        time.sleep(0.2)
+        self.assertEqual(len(self.spoken), 1)
+        release.set()
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and self.backend.sent[-1] != (ROOM, "要不吃烧烤"):
+            time.sleep(0.02)
+        self.assertEqual(self.backend.sent[-1], (ROOM, "要不吃烧烤"))
+        # 写完之后，刚才那句新的再轮到判断。
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and len(self.spoken) < 2:
+            self.plugin._watch_once(now=self.later(40), background=True)
+            time.sleep(0.05)
+        self.assertEqual(len(self.spoken), 2)
+        self.assertIn("有人吗", self.spoken[1][1][-1]["content"])
 
 
 class ReplyLimitTests(unittest.TestCase):

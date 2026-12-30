@@ -8,9 +8,11 @@ from unittest.mock import Mock, patch
 
 from wxbot_framework.llm import LLMError
 from wxbot_framework.members import MemberStore
-from wxbot_framework.memory import (MemoryStore, MemoryWorker, _client, _payload, background_text, build_batches,
-                                    embed_texts, merge_ranked, normalize_memory, normalize_summary_text,
-                                    parse_keeper, parse_ops, pending_messages, render_background)
+from wxbot_framework import memory as memory_module
+from wxbot_framework.memory import (MemoryStore, MemoryWorker, VectorCache, _client, _payload, background_text,
+                                    build_batches, embed_texts, match_query, merge_ranked, normalize_memory,
+                                    normalize_summary_text, parse_keeper, parse_ops, pending_messages, recall_query,
+                                    render_background)
 from wxbot_framework.sdk import Message
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -293,3 +295,144 @@ class StoreTests(MemoryFixture):
             moment += timedelta(minutes=11)
         pending = pending_messages(messages, None)
         self.assertEqual([item["id"] for item in pending], list(range(1, 7)))
+
+    def test_reading_after_the_bookmark_finds_the_same_next_batch(self):
+        for index in range(40):
+            self.say(f"聊天记录第{index}条", sequence=index + 1)
+        everything = self.memory.load_messages(ROOM)
+        for bookmark in (None, 3, 10, 16, 39, 40):
+            with self.subTest(bookmark=bookmark):
+                later = self.memory.load_messages(ROOM, bookmark)
+                self.assertEqual([row["id"] for row in later],
+                                 [row["id"] for row in everything if bookmark is None or row["id"] > bookmark])
+                self.assertEqual([row["id"] for row in pending_messages(later, bookmark)],
+                                 [row["id"] for row in pending_messages(everything, bookmark)])
+
+    def test_prepare_only_reads_what_came_after_the_bookmark(self):
+        for index in range(40):
+            self.say(f"聊天记录第{index}条", sequence=index + 1)
+        rows = self.memory.load_messages(ROOM)
+        self.memory.commit(ROOM, [], "前十条聊过了", rows[9], 0, {})
+        with patch.object(self.memory, "load_messages", wraps=self.memory.load_messages) as load:
+            prepared = self.memory.prepare(ROOM)
+        load.assert_called_once_with(ROOM, rows[9]["id"])
+        self.assertEqual(prepared["batch"][0]["id"], rows[10]["id"])
+        self.assertEqual(prepared["summary"], "前十条聊过了")
+
+
+class RecallTests(MemoryFixture):
+    """回复前找长期记忆：按当前这句找，向量解析一次后留在内存里。"""
+
+    VECTORS = {"火锅": [1.0, 0.0, 0.0], "爬山": [0.0, 1.0, 0.0], "篮球": [0.6, 0.0, 0.8]}
+
+    def remember(self, *titles, model="embed"):
+        self.say("一句", sequence=1)
+        message = self.memory.load_messages(ROOM)[-1]
+        ops = [{"op": "add", "layer": "archive", "subject": "", "title": f"2026-10-10 {title}",
+                "content": f"大家聊过{title}", "source_ids": []} for title in titles]
+        vectors = {memory_module._norm(f"2026-10-10 {title}\n大家聊过{title}"): (self.VECTORS[title], model)
+                   for title in titles}
+        self.assertTrue(self.memory.commit(ROOM, ops, "", message, 0, vectors))
+        return {item["title"].split()[-1]: item for item in self.memory.list_items(ROOM)}
+
+    def found(self, vector, model="embed"):
+        return [item["title"].split()[-1] for item in self.memory.search_vector(ROOM, vector, model, 8)]
+
+    def test_the_current_line_leads_the_query_and_reaches_keyword_search(self):
+        earlier = ["周末加班到半夜才回家", "老板又临时改需求真烦", "楼下新开的奶茶排长队", "昨晚球赛踢得太难看",
+                   "地铁早高峰挤成照片", "谁借我充电宝救急", "快递驿站又弄丢包裹", "午饭外卖等了一小时",
+                   "空调遥控器找不着了", "明早记得带伞出门", "游戏更新之后卡得很", "猫把花瓶打碎一地"]
+        query = recall_query("上次说的火锅店叫什么", [*earlier, "甲「那家店不错」"])
+        lines = query.split("\n")
+        self.assertEqual(lines[0], "上次说的火锅店叫什么")
+        self.assertEqual(lines[1], "甲「那家店不错」")
+        self.assertLessEqual(len(query), 400)
+        match = match_query(query)
+        for token in ("火锅", "锅店"):
+            self.assertIn(f'"{token}"', match)
+        # 原来的拼法把当前这句放在最后，关键词检索取前 64 个词时排不进去。
+        self.assertNotIn('"火锅"', match_query("\n".join([*earlier, "上次说的火锅店叫什么"])[-400:]))
+
+    def test_query_skips_repeats_and_blank_lines(self):
+        self.assertEqual(recall_query("吃什么", ["吃什么", "", "  ", "随便"]), "吃什么\n随便")
+        self.assertEqual(recall_query("", ["前一句", "后一句"]), "后一句\n前一句")
+        self.assertEqual(recall_query("", []), "")
+        self.assertEqual(len(recall_query("长" * 900)), 400)
+
+    def test_vector_search_ranks_by_similarity_and_skips_other_models(self):
+        self.remember("火锅", "爬山", "篮球")
+        self.assertEqual(self.found([1.0, 0.0, 0.0]), ["火锅", "篮球"])
+        self.assertEqual(self.found([0.0, 1.0, 0.0]), ["爬山"])
+        self.assertEqual(self.found([1.0, 0.0, 0.0], model="other"), [])
+        self.assertEqual(self.found([1.0, 0.0]), [])
+        self.assertEqual(self.found([0.0, 0.0, 0.0]), [])
+
+    def test_vectors_are_parsed_once_and_reread_after_a_change(self):
+        items = self.remember("火锅", "爬山")
+        with patch("wxbot_framework.memory._parse_vector", wraps=memory_module._parse_vector) as parse:
+            self.assertEqual(self.found([1.0, 0.0, 0.0]), ["火锅"])
+            self.assertEqual(parse.call_count, 2)
+            self.assertEqual(self.found([0.0, 1.0, 0.0]), ["爬山"])
+            self.assertEqual(MemoryStore(self.store).search_vector(ROOM, [0.0, 1.0, 0.0], "embed", 8)[0]["id"],
+                             items["爬山"]["id"])
+            self.assertEqual(parse.call_count, 2)
+            # 爬山这条换了向量，只重新读这一条。
+            self.now += timedelta(minutes=1)
+            message = self.memory.load_messages(ROOM)[-1]
+            self.memory.commit(ROOM, [{"op": "update", "id": items["爬山"]["id"], "title": "", "content": "改成去吃火锅",
+                                       "subject": None}], "", message, 0,
+                               {memory_module._norm("2026-10-10 爬山\n改成去吃火锅"): ([0.9, 0.1, 0.0], "embed")})
+            self.assertEqual(self.found([1.0, 0.0, 0.0]), ["火锅", "爬山"])
+            self.assertEqual(parse.call_count, 3)
+            # 删掉的条目不再出现。
+            self.memory.commit(ROOM, [{"op": "delete", "id": items["火锅"]["id"]}], "", message, 0, {})
+            self.assertEqual(self.found([1.0, 0.0, 0.0]), ["爬山"])
+            self.assertEqual(parse.call_count, 3)
+
+    def test_update_without_a_new_vector_keeps_the_old_one(self):
+        items = self.remember("火锅")
+        self.now += timedelta(minutes=1)
+        message = self.memory.load_messages(ROOM)[-1]
+        self.memory.commit(ROOM, [{"op": "update", "id": items["火锅"]["id"], "title": "", "content": "大家聊过重庆火锅",
+                                   "subject": None}], "", message, 0, {})
+        self.assertEqual(self.found([1.0, 0.0, 0.0]), ["火锅"])
+        stored = self.memory.list_items(ROOM)[0]
+        self.assertEqual(stored["content"], "大家聊过重庆火锅")
+        self.assertEqual(stored["embedding_model"], "embed")
+        self.assertEqual(self.memory.search_keyword(ROOM, "重庆", 8)[0]["id"], items["火锅"]["id"])
+
+    def test_a_broken_vector_is_skipped_without_being_reparsed(self):
+        items = self.remember("火锅", "爬山")
+        with self.store._connection() as db:
+            db.execute("UPDATE memory_items SET embedding='[1, \"坏\"' WHERE id=?", (items["爬山"]["id"],))
+        with patch("wxbot_framework.memory._parse_vector", wraps=memory_module._parse_vector) as parse:
+            self.assertEqual(self.found([0.0, 1.0, 0.0]), [])
+            self.assertEqual(self.found([1.0, 0.0, 0.0]), ["火锅"])
+        self.assertEqual(parse.call_count, 2)
+
+    def test_the_cache_drops_the_room_used_longest_ago_when_full(self):
+        cache = VectorCache(limit=5)
+        entry = lambda: ("stamp", [0.0, 0.0, 0.0], 1.0)
+        cache.keep("甲群", {"a": entry()})
+        cache.keep("乙群", {"b": entry()})
+        self.assertEqual(set(cache.known("甲群")), set())
+        self.assertEqual(set(cache.known("乙群")), {"b"})
+        # 只剩一个会话时，再大也留着，不然每次都要重读。
+        cache.keep("乙群", {"b": entry(), "c": entry(), "d": entry()})
+        self.assertEqual(set(cache.known("乙群")), {"b", "c", "d"})
+
+    def test_reply_embeds_the_start_of_the_query(self):
+        self.remember("火锅")
+        config = self.root / "memory.json"
+        config.write_text(json.dumps({
+            "base_url": "https://example.com/v1", "api_key": "secret", "model": "demo",
+            "timeout_seconds": 20, "max_tokens": 200,
+            "embedding": {"base_url": "https://example.com/v1", "api_key": "secret",
+                          "model": "embed", "timeout_seconds": 8},
+        }), encoding="utf-8")
+        query = recall_query("当前这句" + "问" * 500, ["更早的闲聊"])
+        with patch("wxbot_framework.memory.embed_texts", return_value=[[1.0, 0.0, 0.0]]) as embed:
+            text = background_text(self.store, ROOM, [AMY], query, config)
+        self.assertTrue(embed.call_args.args[1][0].startswith("当前这句"))
+        self.assertEqual(len(embed.call_args.args[1][0]), 400)
+        self.assertIn("大家聊过火锅", text)

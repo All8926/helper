@@ -7,6 +7,7 @@
     "group.text.mention"
   ],
   "message_types": [1, 3, 49],
+  "concurrency": "chat",
   "business": [
     {
       "function": "Plugin.reply_to_member",

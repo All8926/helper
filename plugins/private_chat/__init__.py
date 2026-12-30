@@ -10,7 +10,8 @@ from wxbot_framework.dialogue import (FAILED_LINES, SING_CRITERIA, SING_QUESTION
 from wxbot_framework.image_receiver import image_download_pending
 from wxbot_framework.llm import LLMError
 from wxbot_framework.members import SnapshotExpired
-from wxbot_framework.memory import QUERY_CHARS, attach_memory_worker, background_text, release_memory_worker
+from wxbot_framework.memory import (attach_memory_worker, background_text, quote_of, recall_query,
+                                    release_memory_worker)
 from wxbot_framework.personality import related_examples
 from wxbot_framework.quoted import reference
 from wxbot_framework.room_behavior import is_slash_command
@@ -122,12 +123,12 @@ class Plugin:
         """上下文已准备好，按这个人的语音设置发送回复。"""
         tools = private_chat_tools(ctx.llm, self.members, message.chat_id,
                                    before_id=oldest_id(working_messages(snapshot.messages)) or snapshot.row["id"])
-        texts = [row.get("text") or "" for row in snapshot.messages if row.get("text")]
-        if snapshot.current:
-            texts.append(snapshot.current)
+        # 按当前这句和它引用的话去找记忆，再补最近几句上文。
+        query = recall_query(snapshot.current,
+                             [*(row.get("text") or "" for row in snapshot.messages), quote_of(snapshot.row)])
         reply = Dialogue(ctx.llm_for(message, personality=personality)).reply(
             snapshot, background=background_text(
-                self.members, message.chat_id, [message.sender_id], "\n".join(texts)[-QUERY_CHARS:],
+                self.members, message.chat_id, [message.sender_id], query,
                 getattr(self.memory, "config_path", None)), tools=tools, system=self.members.global_prompt,
             limit=self.members.reply_limit, quote=quote_hint(message), quoted_image=self._quoted_path(message),
             examples=related_examples(self.members.personalities, personality.name, snapshot.current))

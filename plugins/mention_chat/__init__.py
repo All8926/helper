@@ -2,6 +2,7 @@
 本群开了未点名回应时，没被点名也可能说话：有人说完并安静几秒，或者到了看群间隔，
 先判断现在该不该说，该说才写一句直接发到群里。配了决策模型就由它判断，没配时对话模型在同一次请求里先打分再写。"""
 import random
+import re
 import threading
 import time
 
@@ -16,7 +17,9 @@ from wxbot_framework.group_talk import (IDLE_LINES, TOP_SCORE, answer_turns, ech
 from wxbot_framework.image_receiver import image_download_pending
 from wxbot_framework.llm import LLMError
 from wxbot_framework.members import SnapshotExpired
-from wxbot_framework.memory import QUERY_CHARS, attach_memory_worker, background_text, release_memory_worker
+from wxbot_framework.mentions import bot_at_label, names_someone_else, strip_at_labels
+from wxbot_framework.memory import (attach_memory_worker, background_text, quote_of, recall_query,
+                                    release_memory_worker)
 from wxbot_framework.pacing import counting_send, describe_send
 from wxbot_framework.personality import PersonalityExpired, related_examples
 from wxbot_framework.quoted import reference
@@ -29,10 +32,16 @@ from wxbot_framework.text import group_command
 from wxbot_framework.vision import catalog
 
 WATCH_SECONDS = 2
+# 只艾特了一声、没带话时，等这么多秒看对方是不是接着说。配置里 bare_call_seconds 可以改，0 表示不等。
+BARE_CALL_SECONDS = 3
+BARE_CALL_POLL_SECONDS = 0.2
+_NOT_WORDS = re.compile(r"[\W_]+")
 _TRIGGER = {"hot": "有人刚说完", "beat": "看群"}
 
 
 class Plugin:
+    bare_wait = BARE_CALL_SECONDS
+
     def on_load(self, ctx):
         self.members = ctx.members
         self.images = catalog
@@ -41,6 +50,7 @@ class Plugin:
             raise ValueError("艾特上下文对话需要 history_enabled: true")
         ctx.llm  # 启动时核对配置，不请求接口。
         self.ctx = ctx
+        self.bare_wait = _bare_seconds(getattr(ctx, "config", None))
         self.memory = attach_memory_worker(self.members, getattr(ctx, "memory_config_path", None), ctx.logger)
         self.listener = pro.RoomListener()
         self._watch_stop = threading.Event()
@@ -107,6 +117,21 @@ class Plugin:
         if self.members.called_again(snapshot.row):
             ctx.logger.info("艾特对话 | 群=%s | 同一个人又叫了一次，和后一句一起回", room)
             return handled
+        if self._bare_call(message):
+            follow = self._wait_for_more(message, snapshot.row)
+            if follow is not None and follow.get("to_bot"):
+                ctx.logger.info("艾特对话 | 群=%s | 同一个人又叫了一次，和后一句一起回", room)
+                return handled
+            if follow is not None and self._completes_call(follow):
+                # 先叫一声、再把话说完。回后面这句，前面那声已经在上下文里。
+                merged = self._follow_message(message, follow)
+                try:
+                    snapshot = self.members.conversation_snapshot(merged)
+                except SnapshotExpired:
+                    ctx.logger.info("艾特对话已取消：这条消息重复送达，或记录已清空")
+                    return handled
+                message, handled = merged, snapshot.row["id"]
+                ctx.logger.info("艾特对话 | 群=%s | 只叫了一声，和接着说的那句一起回", room)
         prepared = time.perf_counter()
         guard = lambda: ctx.response_guard(snapshot, personality)
         try:
@@ -123,6 +148,45 @@ class Plugin:
             except SnapshotExpired:
                 pass
         return handled
+
+    def _bare_call(self, message):
+        """只叫了机器人一声，后面什么都没说。艾特、名字、标点和表情之外没有别的字。"""
+        if message.type != 1 or self.bare_wait <= 0:
+            return False
+        text = strip_at_labels(message.text)
+        for name in sorted(self.members.bot_names(message.chat_id), key=len, reverse=True):
+            text = text.replace(name, "")
+        return not _NOT_WORDS.sub("", text)
+
+    def _wait_for_more(self, message, row):
+        """只叫了一声时等几秒，看这个人是不是接着把话说完。等到就返回那一行，没等到返回 None。
+
+        从收到那声算起。排队已经排过了这几秒就不再等，只看一眼后面有没有。"""
+        deadline = message.received_at + self.bare_wait
+        while not self._closed:
+            found = self.members.next_line_from(row["room"], row["sender_id"], row["id"])
+            if found is not None:
+                return found
+            left = deadline - time.monotonic()
+            if left <= 0 or self._watch_stop.wait(min(BARE_CALL_POLL_SECONDS, left)):
+                return None
+        return None
+
+    def _completes_call(self, row):
+        """接着说的这句是不是把刚才那声补完的话。图片、引用、指令和对别人说的话不算。"""
+        text = " ".join((row.get("text") or "").split())
+        return bool((row.get("kind") or "text") == "text" and not row.get("quote") and text and
+                    "WXBOT_AT_CHAT_PROBE" not in text and not is_slash_command(text) and
+                    not group_command(text) and text.split(maxsplit=1)[0] not in CONTROL and
+                    not names_someone_else(row.get("text") or ""))
+
+    def _follow_message(self, message, row):
+        """把流水里接着说的那一行还原成消息，之后的上下文、引用回复都对着它。"""
+        data = {key: message.data[key] for key in ("sender_wechat_name",) if message.data.get(key)}
+        if row.get("native_id"):
+            data["native_message_id"] = row["native_id"]
+        return Message(row["text"], message.chat_id, sender_id=row["sender_id"], is_group=True,
+                       session_id=row["session_id"], sequence=row["sequence"], data=data)
 
     def _reply_asleep(self, message, ctx):
         """到了每日上限就不再叫模型，直接回这一句。"""
@@ -152,12 +216,15 @@ class Plugin:
         native = message.data.get("quoted_message_id") if quoted is not None and quoted.kind == "image" else ""
         return self.images.by_id(native) if native else ""
 
-    def _system(self, personality, background, current):
-        """人设之外的系统提示：说话规矩、全局提示词、记忆和相近的示例。"""
+    def _system(self, personality, background, current, tools=()):
+        """人设之外的系统提示：说话规矩、全局提示词、记忆和相近的示例。
+
+        tools 是这次回复带的工具。带了联网搜索时，规矩里关于「查」的说法跟着换。"""
         return group_system(
             self.members.global_prompt,
             background=background,
-            examples=related_examples(self.members.personalities, personality.name, current))
+            examples=related_examples(self.members.personalities, personality.name, current),
+            search=any(getattr(tool, "name", "") == "web_search" for tool in tools))
 
     def _answer_later(self, message, ctx, native):
         """引用图还在下载时，文件一到就回复，最多等 5 秒。"""
@@ -177,9 +244,13 @@ class Plugin:
         names = self.members.bot_names(room)
         quoted = self._quoted_path(message) if self._quotes_picture(message) else None
         rows = [*snapshot.messages, {**snapshot.row, "speaker": snapshot.speaker_name}]
+        # 叫机器人的那个 @名字 不是要找的内容，艾特别人的留着。
+        label = bot_at_label(snapshot.current, message.data.get("at_members") or (), self.members.account, names)
+        asked = snapshot.current.replace(f"@{label}\u2005", " ") if label else snapshot.current
         background, manner = split_manner(
-            self._background(room, [message.sender_id], snapshot.messages, snapshot.current), snapshot.speaker_name, names)
-        system = self._system(personality, background, snapshot.current)
+            self._background(room, [message.sender_id], snapshot.messages, asked, quote_of(snapshot.row)),
+            snapshot.speaker_name, names)
+        system = self._system(personality, background, snapshot.current, tools)
         turns = answer_turns(snapshot, client=ctx.llm, bot_id=self.members.account, names=names, quoted_image=quoted,
                              manner=manner)
         reply = self._write(ctx.llm_for(message, personality=personality), system, turns, tools, room, rows)
@@ -288,24 +359,45 @@ class Plugin:
         if worker is not None:
             worker.schedule(message.chat_id)
 
-    def _background(self, room, speaker_ids, rows, current):
-        texts = [row.get("text") or "" for row in rows if row.get("text")]
-        if current:
-            texts.append(current)
-        query = "\n".join(texts)[-QUERY_CHARS:]
+    def _background(self, room, speaker_ids, rows, current, quote=""):
+        """带上长期记忆。按当前这句和它引用的话去找，再补最近几句上文。"""
+        query = recall_query(current, [*(row.get("text") or "" for row in rows), quote])
         return background_text(self.members, room, speaker_ids, query, getattr(self.memory, "config_path", None))
 
     def _watch_loop(self, ctx):
         """定时检查各群：有人说完就等安静再判断，平时也按看群间隔看一眼。"""
         while not self._watch_stop.wait(WATCH_SECONDS):
             try:
-                self._watch_once(ctx)
+                self._watch_once(ctx, background=True)
             except RuntimeError:
                 return
             except Exception:
                 ctx.logger.exception("未点名回应巡检出错")
 
-    def _watch_once(self, ctx=None, now=None):
+    def _speak_in_background(self, ctx, room, trigger, last, direct):
+        """各群的插话各写各的，一个群在等模型时不耽误看别的群。同一个群同时只写一句。"""
+        if not self.listener.speak_started(room):
+            return
+
+        def run():
+            try:
+                self._speak_up(ctx, room, trigger, last, direct=direct)
+            except RuntimeError:
+                # 成员库已经关闭，机器人在退出。
+                pass
+            except Exception:
+                ctx.logger.exception("未点名回应出错")
+            finally:
+                self.listener.speak_done(room)
+
+        try:
+            threading.Thread(target=run, name="UnnamedReply", daemon=True).start()
+        except RuntimeError:
+            # 线程起不来时就在巡检线程里写，和原来一样。
+            run()
+
+    def _watch_once(self, ctx=None, now=None, *, background=False):
+        """看一遍各群。background 为真时，要说的话放到后台线程去写，这里接着看下一个群。"""
         ctx = ctx or getattr(self, "ctx", None)
         if ctx is None:
             return
@@ -326,7 +418,10 @@ class Plugin:
             trigger = self.listener.take(room, minutes=minutes, limit=self.members.room_hourly_limit(room),
                                          last_id=last["id"] if last else None, quiet=quiet, direct=direct, now=now)
             if trigger and last is not None and pro.worth_asking(lines, bot):
-                self._speak_up(ctx, room, trigger, last, direct=direct, now=now)
+                if background:
+                    self._speak_in_background(ctx, room, trigger, last, direct)
+                else:
+                    self._speak_up(ctx, room, trigger, last, direct=direct, now=now)
 
     def _talking_to_bot(self, room, lines):
         """没有艾特，但这句是接着跟机器人说的，或者提到了它的名字。"""
@@ -379,10 +474,10 @@ class Plugin:
             # 只是看看要不要接时，不做向量检索。
             recall = direct or wanted is True
             background = self._background(room, self._speaker_ids(chosen), chosen if recall else (), text if recall else "")
-            system = self._system(personality, background, text)
-            turns = idle_turns(chosen, client=ctx.llm, bot_id=bot, names=names, scored=wanted is None)
             tools = chat_tools(ctx.llm, self.members, room, speakers=self._speakers(chosen),
                                before_id=oldest_id(chosen[-IDLE_LINES:])) if direct or wanted else ()
+            system = self._system(personality, background, text, tools)
+            turns = idle_turns(chosen, client=ctx.llm, bot_id=bot, names=names, scored=wanted is None)
             reply = ctx.llm_for(anchor, personality=personality).chat(system, turns, tools)
             if wanted is None:
                 score, reply = scored_reply(reply)
@@ -442,6 +537,17 @@ class Plugin:
     def _anchor(self, room, last):
         return Message("", room, sender_id=self.members.account, is_group=True,
                        session_id=last.get("session_id") or "", sequence=0)
+
+
+def _bare_seconds(options):
+    """配置里的 bare_call_seconds，0–10 秒。没写或写错时用默认值。"""
+    try:
+        value = options.get("bare_call_seconds", BARE_CALL_SECONDS)
+    except AttributeError:
+        return BARE_CALL_SECONDS
+    if type(value) not in (int, float) or not 0 <= value <= 10:
+        return BARE_CALL_SECONDS
+    return value
 
 
 def _over_limit(ctx):

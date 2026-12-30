@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import atexit
 from datetime import datetime, timedelta, timezone
 import json
 import logging
@@ -21,6 +22,9 @@ import unicodedata
 BEIJING = timezone(timedelta(hours=8))
 KEEP_DAYS = 30
 ENTRY_LIMIT = 500
+# 机器人运行时，入账最多隔这么多秒写一次文件。
+FLUSH_SECONDS = 2
+PENDING_LIMIT = 5000
 MODEL_NAME_LIMIT = 80
 UNKNOWN_MODEL = "未知模型"
 UNKNOWN_ROLE = "未分类"
@@ -179,11 +183,13 @@ def _read_entries(raw):
 
 
 def _public_day(day, row):
-    models = sorted(row["models"], key=lambda bucket: (-bucket["total"], bucket["role"], bucket["model"]))
+    """给页面的一天。明细都复制一份，调用方改它不会动到账本。"""
+    models = sorted((dict(bucket) for bucket in row["models"]),
+                    key=lambda bucket: (-bucket["total"], bucket["role"], bucket["model"]))
     return {"day": day.isoformat(),
             "prompt": row["prompt"], "completion": row["completion"], "total": row["total"],
             "calls": row["calls"], "unreported": row["unreported"],
-            "models": models, "entries": list(reversed(row["entries"])),
+            "models": models, "entries": [dict(entry) for entry in reversed(row["entries"])],
             "entries_trimmed": row["entries_trimmed"] is True}
 
 
@@ -204,8 +210,8 @@ def _add_model(row, name, role, counts):
     bucket["total"] = min(_MAX_STORED, bucket["total"] + counts[2])
 
 
-def _add_entry(row, name, role, counts):
-    entry = {"at": datetime.now(BEIJING).strftime("%H:%M:%S"), "model": name, "role": role}
+def _add_entry(row, at, name, role, counts):
+    entry = {"at": at, "model": name, "role": role}
     if counts is None:
         entry["unreported"] = True
     else:
@@ -260,12 +266,35 @@ def dialogue_blocked(llm):
 
 
 class TokenUsage:
+    """一个账本文件。整份账留在内存里，文件被别处改过时重新读。
+
+    默认每记一笔就写一次文件。defer() 之后改成隔几秒合并写一次，查上限和入账都不用等磁盘。
+    """
+
     def __init__(self, path):
         self.path = Path(path)
+        # lock 守内存里的账。_saving 让写文件一个一个来，要同时拿时先拿 _saving。
         self.lock = threading.RLock()
+        self._saving = threading.Lock()
+        self._data = None
+        self._stamp = None
+        self._writing = False
+        # 已经记进内存、还没写进文件的调用。文件被别处改过后，在新内容上重记一遍。
+        self._pending = []
+        self._delay = 0.0
+        self._timer = None
+        self._exit_hook = False
 
     def _today(self):
         return datetime.now(BEIJING).date()
+
+    def _file_stamp(self):
+        """文件的修改时间、大小和编号，用来看它有没有被别处改过。文件不在时返回 None。"""
+        try:
+            found = os.stat(self.path)
+        except OSError:
+            return None
+        return found.st_mtime_ns, found.st_size, found.st_ino
 
     def _read(self):
         if not self.path.is_file():
@@ -279,46 +308,128 @@ class TokenUsage:
         days = raw.get("days")
         if not isinstance(days, dict):
             days = {}
-        return {"limit": _bounded(raw.get("limit", 0)), "call_limit": _bounded(raw.get("call_limit", 0)), "days": days}
+        # 日期或内容不对的那几天在这里丢掉，之后内存里的每一天都是整理好的。
+        found = {key: row for key, value in days.items()
+                 if _parse_day(key) is not None and (row := _row(value)) is not None}
+        return {"limit": _bounded(raw.get("limit", 0)), "call_limit": _bounded(raw.get("call_limit", 0)),
+                "days": found}
+
+    def _load(self):
+        """内存里的账。第一次用、或文件被别处改过时从文件读。调用方拿着 self.lock。"""
+        if self._writing and self._data is not None:
+            # 自己正在写文件。这时文件变了是自己写的，不用重读。
+            return self._data
+        stamp = self._file_stamp()
+        if self._data is None or stamp != self._stamp:
+            data = self._read()
+            for item in self._pending:
+                self._apply(data, *item)
+            self._data, self._stamp = data, stamp
+        return self._data
+
+    @staticmethod
+    def _apply(data, day, at, name, role, counts):
+        row = data["days"].get(day)
+        if row is None:
+            row = data["days"][day] = _blank()
+        row["calls"] = min(_MAX_STORED, row["calls"] + 1)
+        if counts is None:
+            row["unreported"] = min(_MAX_STORED, row["unreported"] + 1)
+        else:
+            row["prompt"] = min(_MAX_STORED, row["prompt"] + counts[0])
+            row["completion"] = min(_MAX_STORED, row["completion"] + counts[1])
+            row["total"] = min(_MAX_STORED, row["total"] + counts[2])
+        _add_model(row, name, role, counts)
+        _add_entry(row, at, name, role, counts)
 
     def _visible(self, data):
         today = self._today()
         found = {}
-        for key, raw in data["days"].items():
+        for key, row in data["days"].items():
             day = _parse_day(key)
-            row = _row(raw)
-            if day is None or row is None:
-                continue
-            delta = (today - day).days
-            if 0 <= delta < KEEP_DAYS:
+            if day is not None and 0 <= (today - day).days < KEEP_DAYS:
                 found[day] = row
         if today not in found:
             found[today] = _blank()
         rows = [(day, found[day]) for day in sorted(found, reverse=True)]
         return today, rows
 
-    def _write(self, data):
+    def _write(self, payload):
+        """写成文件，返回写好之后的文件戳。"""
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {"limit": data["limit"], "call_limit": data.get("call_limit", 0),
-                   "days": {day: row for day, row in data["days"].items() if any(row.values())}}
+        # dumps 一次编码完，比 dump 边编边写快几倍。
+        text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
         fd, temporary = tempfile.mkstemp(prefix=".token-usage-", suffix=".tmp", dir=self.path.parent)
         try:
             with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as output:
-                json.dump(payload, output, ensure_ascii=False, indent=2)
-                output.write("\n")
+                output.write(text)
                 output.flush()
                 os.fsync(output.fileno())
             os.replace(temporary, self.path)
         finally:
             Path(temporary).unlink(missing_ok=True)
+        return self._file_stamp()
 
     def _prune(self, data):
         _, rows = self._visible(data)
         data["days"] = {day.isoformat(): row for day, row in rows}
 
+    def _save(self, *, force=False):
+        """把内存里的账写进文件。编码和落盘时不占着 self.lock。没有新账又不是 force 时不写。"""
+        with self._saving:
+            with self.lock:
+                timer, self._timer = self._timer, None
+                if timer is not None:
+                    timer.cancel()
+                data = self._load()
+                count = len(self._pending)
+                if not count and not force:
+                    return
+                self._prune(data)
+                payload = {"limit": data["limit"], "call_limit": data["call_limit"],
+                           "days": {day: dict(row, models=[dict(bucket) for bucket in row["models"]],
+                                              entries=list(row["entries"]))
+                                    for day, row in data["days"].items() if any(row.values())}}
+                self._writing = True
+            try:
+                stamp = self._write(payload)
+            except BaseException:
+                with self.lock:
+                    self._writing = False
+                raise
+            with self.lock:
+                self._writing = False
+                self._stamp = stamp
+                del self._pending[:count]
+
+    def flush(self):
+        """把还没写的账写进文件。写不进去只记日志，账留在内存里下次再写。"""
+        try:
+            self._save()
+        except (OSError, ValueError):
+            logging.getLogger("LLM").warning("token 用量没有写入")
+
+    def defer(self, seconds):
+        """seconds 大于 0 时，入账先记在内存里，最多隔这么久写一次文件。0 改回每笔都写，并把没写的补上。"""
+        with self.lock:
+            self._delay = max(0.0, float(seconds))
+            if self._delay and not self._exit_hook:
+                # 正常退出时补写最后几秒的账。进程被强行结束时，这几秒的账会丢。
+                atexit.register(self.flush)
+                self._exit_hook = True
+        if not self._delay:
+            self.flush()
+        return self
+
+    def _arm(self):
+        if self._timer is None:
+            self._timer = threading.Timer(self._delay, self.flush)
+            self._timer.daemon = True
+            self._timer.start()
+
     def snapshot(self):
         with self.lock:
-            data = self._read()
+            data = self._load()
             today, rows = self._visible(data)
             current = next(row for day, row in rows if day == today)
             limit = data["limit"]
@@ -336,20 +447,26 @@ class TokenUsage:
         if type(call_limit) is not int or not 0 <= call_limit <= MAX_DAILY_LIMIT:
             raise ValueError("每日请求次数上限无效")
         with self.lock:
-            data = self._read()
-            data["limit"] = limit
-            data["call_limit"] = call_limit
-            self._prune(data)
-            self._write(data)
+            data = self._load()
+            previous = data["limit"], data["call_limit"]
+            data["limit"], data["call_limit"] = limit, call_limit
+        try:
+            # 上限改了马上落盘，不等合并写。
+            self._save(force=True)
+        except BaseException:
+            with self.lock:
+                if self._data is data:
+                    data["limit"], data["call_limit"] = previous
+            raise
 
     def refusal(self):
         """超限时返回原因。记录读不出来时返回 None，避免坏文件把对话停掉。"""
         with self.lock:
             try:
-                data = self._read()
+                data = self._load()
             except (OSError, ValueError):
                 return None
-            row = _row(data["days"].get(self._today().isoformat())) or _blank()
+            row = data["days"].get(self._today().isoformat()) or _blank()
             reasons = []
             if data["limit"] > 0 and row["total"] >= data["limit"]:
                 reasons.append("今日 token 已达上限")
@@ -367,20 +484,18 @@ class TokenUsage:
         role = role if isinstance(role, str) and role.strip() in ROLES else UNKNOWN_ROLE
         with self.lock:
             try:
-                data = self._read()
-                day = self._today().isoformat()
-                row = _row(data["days"].get(day)) or _blank()
-                row["calls"] = min(_MAX_STORED, row["calls"] + 1)
-                if counts is None:
-                    row["unreported"] = min(_MAX_STORED, row["unreported"] + 1)
-                else:
-                    row["prompt"] = min(_MAX_STORED, row["prompt"] + counts[0])
-                    row["completion"] = min(_MAX_STORED, row["completion"] + counts[1])
-                    row["total"] = min(_MAX_STORED, row["total"] + counts[2])
-                _add_model(row, name, role, counts)
-                _add_entry(row, name, role, counts)
-                data["days"][day] = row
-                self._prune(data)
-                self._write(data)
+                data = self._load()
             except (OSError, ValueError):
+                # 账本文件坏了。不记这一笔，也不去覆盖它。
                 logging.getLogger("LLM").warning("token 用量没有写入")
+                return
+            item = (self._today().isoformat(), datetime.now(BEIJING).strftime("%H:%M:%S"), name, role, counts)
+            self._apply(data, *item)
+            self._pending.append(item)
+            # 磁盘一直写不进去时，只留最近的这些等着重记。
+            del self._pending[:-PENDING_LIMIT]
+            deferred = self._delay > 0
+            if deferred:
+                self._arm()
+        if not deferred:
+            self.flush()

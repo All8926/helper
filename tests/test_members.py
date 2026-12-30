@@ -58,6 +58,37 @@ class MemberTests(unittest.TestCase):
         self.store.initialize()
         self.assertTrue(self.store.path.exists())
 
+    def test_recent_lines_are_found_through_the_room_time_index(self):
+        self.store.initialize()
+        db = self.store._connection()
+        seen = []
+        db.set_trace_callback(seen.append)
+        try:
+            self.store.record(self.message("今天吃什么"))
+            self.assertEqual([row["text"] for row in self.store.recent_room_lines(ROOM, 600, 12)], ["今天吃什么"])
+            self.store.conversation_snapshot(self.message("今天吃什么"))
+        finally:
+            db.set_trace_callback(None)
+        reads = [sql for sql in seen if sql.lstrip().upper().startswith("SELECT * FROM MESSAGES") and "received_at>=" in sql]
+        self.assertGreaterEqual(len(reads), 3)
+        for sql in reads:
+            plan = " ".join(row[3] for row in db.execute("EXPLAIN QUERY PLAN " + sql))
+            # 没有这条索引时，每次都要把这个群的全部历史读一遍。
+            self.assertIn("messages_by_room_time", plan, sql)
+
+    def test_next_line_from_the_same_person_skips_others_and_the_bot(self):
+        self.store.initialize()
+        self.store.record(self.message("@机器人", sequence=1))
+        first = self.store.message_id(self.message("@机器人", sequence=1))
+        self.assertIsNone(self.store.next_line_from(ROOM, JING, first))
+        self.store.record(self.message("别人插了一句", sender=SMALL, sequence=2))
+        self.store.record(self.message("机器人自己的话", sender=ROBOT, sequence=3, data={"bot_generated": True}))
+        self.assertIsNone(self.store.next_line_from(ROOM, JING, first))
+        self.store.record(self.message("今天吃什么", sequence=4, data={"native_message_id": 77}))
+        self.store.record(self.message("再问一句", sequence=5))
+        found = self.store.next_line_from(ROOM, JING, first)
+        self.assertEqual((found["text"], found["sequence"], found["native_id"], found["to_bot"]), ("今天吃什么", 4, "77", 0))
+
     def test_aliases_are_resolved_case_insensitively_and_small_is_bound(self):
         self.assertEqual(self.store.resolve("小号").wxid, SMALL)
         self.assertEqual(self.store.resolve("成员乙群名", ROOM).name, "成员乙")
